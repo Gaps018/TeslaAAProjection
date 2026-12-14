@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Tesla AA Projection</string>
+    <string name="notification_channel_name">Servicio de Proyección Tesla</string>
+    <string name="notification_channel_desc">Mantiene activo el servidor HTTP/WebSocket y el stream H.264 hacia el vehículo.</string>
+    <string name="accessibility_service_label">Tesla AA · Auto Head Unit y Hotspot</string>
+    <string name="accessibility_service_description">Enciende y apaga automáticamente el Punto de acceso Wi-Fi (Hotspot) y el «Servidor de la unidad principal» de Android Auto al conectar o desconectar el Tesla.</string>
+</resources>

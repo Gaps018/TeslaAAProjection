@@ -1,0 +1,56 @@
+TeslaAAProjection
+Copyright (C) 2026 Gaps018 (https://github.com/Gaps018)
+
+This project is licensed under the GNU General Public License v3.0 (see the
+LICENSE file in the root directory). All verbatim copies, forks, modified
+versions, and derivative works must:
+  1. Preserve original copyright, authorship, and attribution notices.
+  2. Be distributed under the terms of the GNU General Public License v3.0.
+  3. Clearly document any modifications made to the original source code.
+
+===============================================================================
+THIRD-PARTY SOFTWARE ATTRIBUTIONS
+===============================================================================
+
+This repository builds upon and bundles or links against the following
+open-source libraries:
+
+- jMuxer (app/src/main/assets/web/jmuxer.min.js)
+  License: MIT License
+  Usage: MSE / fMP4 fallback decoder for H.264 video playback in the browser.
+
+- Ktor (io.ktor:ktor-server-*, ktor-serialization-kotlinx-json, ktor-network-tls-certificates)
+  License: Apache License 2.0
+  Usage: Embedded local HTTP/HTTPS & WebSocket server on Android.
+
+- AndroidX & Jetpack Compose Material 3
+  License: Apache License 2.0
+  Usage: Android UI, lifecycle, and foreground service components.
+
+- Kotlin Coroutines & Kotlinx Serialization
+  License: Apache License 2.0
+  Usage: Asynchronous concurrency, WebSocket streaming, and JSON encoding.
+
+- The Legion of the Bouncy Castle (bcprov-jdk18on, bcpkix-jdk18on)
+  License: Bouncy Castle License (MIT-style)
+  Usage: TLS certificates, ACME CSR generation, and cryptographic primitives.
+
+- Protocol Buffers for Java Lite (com.google.protobuf:protobuf-javalite)
+  License: BSD 3-Clause License
+  Usage: Android Auto Protocol (AAP) wire message framing.
+
+- JUnit 4 (junit:junit)
+  License: Eclipse Public License 1.0
+  Usage: JVM unit tests.
+
+===============================================================================
+TRADEMARK & SAFETY DISCLAIMER
+===============================================================================
+
+Tesla, Android, Android Auto, Google, Cloudflare, Let's Encrypt, and Docker are
+registered trademarks of their respective owners. TeslaAAProjection is an
+independent, community open-source project and is not affiliated with, endorsed
+by, or sponsored by Tesla, Inc. or Google LLC.
+
+Always obey local traffic laws and prioritize road safety. Never interact with
+your phone or non-essential controls while the vehicle is in motion.

@@ -1,0 +1,26 @@
+name = "tesla-aa-relay"
+main = "src/index.js"
+compatibility_date = "2025-05-01"
+
+[[routes]]
+pattern = "tesla.example.com"
+custom_domain = true
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/", "/index.html", "/api/*", "/ws/*", "/relay/*"]
+
+[durable_objects]
+bindings = [
+  { name = "RELAY_ROOM", class_name = "TeslaRelayRoom" },
+  { name = "RELAY_DIRECTORY", class_name = "TeslaRelayDirectory" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TeslaRelayRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["TeslaRelayDirectory"]

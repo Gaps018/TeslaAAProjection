@@ -1,0 +1,63 @@
+services:
+  tesla-aa-hub:
+    build: .
+    container_name: tesla-aa-hub
+    restart: unless-stopped
+    ports:
+      - "${BIND_IP:-0.0.0.0}:${HOST_PORT:-8787}:8787"
+    environment:
+      PORT: "8787"
+      HOST: "0.0.0.0"
+      RELAY_TOKEN: ${RELAY_TOKEN}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN}
+      VIEWER_SECRET_PATH: ${VIEWER_SECRET_PATH:-}
+      ALLOWED_ROOM_ID: ${ALLOWED_ROOM_ID:-}
+      LOCAL_BASE_DOMAIN: ${LOCAL_BASE_DOMAIN}
+      CF_API_TOKEN: ${CF_API_TOKEN}
+      CF_ZONE_ID: ${CF_ZONE_ID:-}
+      LOCAL_CERT_DIR: /certs/live/${LOCAL_BASE_DOMAIN}
+      DATA_DIR: /data
+      WEB_DIR: /app/public
+    volumes:
+      - hub_data:/data
+      - certbot_conf:/certs:ro
+
+  certbot-wildcard:
+    image: certbot/dns-cloudflare:latest
+    container_name: tesla-aa-certbot
+    restart: unless-stopped
+    environment:
+      CF_API_TOKEN: ${CF_API_TOKEN}
+      LOCAL_BASE_DOMAIN: ${LOCAL_BASE_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - certbot_conf:/etc/letsencrypt
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        echo "dns_cloudflare_api_token = $${CF_API_TOKEN}" > /tmp/cf.ini
+        chmod 600 /tmp/cf.ini
+        if [ ! -f "/etc/letsencrypt/live/$${LOCAL_BASE_DOMAIN}/fullchain.pem" ]; then
+          certbot certonly \
+            --dns-cloudflare \
+            --dns-cloudflare-credentials /tmp/cf.ini \
+            --dns-cloudflare-propagation-seconds 30 \
+            --non-interactive \
+            --agree-tos \
+            -m "$${ACME_EMAIL}" \
+            --cert-name "$${LOCAL_BASE_DOMAIN}" \
+            -d "*.$${LOCAL_BASE_DOMAIN}" \
+            -d "$${LOCAL_BASE_DOMAIN}"
+        fi
+        trap exit TERM INT
+        while :; do
+          certbot renew --dns-cloudflare-credentials /tmp/cf.ini --quiet || true
+          sleep 12h &
+          wait $$!
+        done
+
+volumes:
+  hub_data:
+  certbot_conf:

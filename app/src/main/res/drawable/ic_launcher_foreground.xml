@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer widescreen Tesla cockpit display frame -->
+    <path
+        android:fillColor="#FF111B2B"
+        android:pathData="M28,36 L80,36 A6,6 0,0 1,86 42 L86,66 A6,6 0,0 1,80 72 L28,72 A6,6 0,0 1,22 66 L22,42 A6,6 0,0 1,28 36 Z"
+        android:strokeColor="#FF38BDF8"
+        android:strokeWidth="2.2" />
+
+    <!-- Subtle inner glass bezel highlight -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M29,38.5 L79,38.5 A3.5,3.5 0,0 1,82.5 42 L82.5,66 A3.5,3.5 0,0 1,79 69.5 L29,69.5 A3.5,3.5 0,0 1,25.5 66 L25.5,42 A3.5,3.5 0,0 1,29 38.5 Z"
+        android:strokeAlpha="0.22"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="0.9" />
+
+    <!-- Android Auto stylized road-delta emblem (left/center inside screen) -->
+    <path android:pathData="M43,43.5 L53.5,63 L49,63 L43,52.5 L37,63 L32.5,63 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="52"
+                android:endY="64"
+                android:startX="34"
+                android:startY="43"
+                android:type="linear">
+                <item
+                    android:color="#FF38BDF8"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF34D399"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Core navigation arrow head -->
+    <path
+        android:fillColor="#FFE0F2FE"
+        android:pathData="M43,53.5 L47.2,61.5 L43,59.5 L38.8,61.5 Z" />
+
+    <!-- Wireless projection arcs radiating toward Tesla display right edge -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M59,48.5 A8,8 0,0 1,59 59.5"
+        android:strokeColor="#FF34D399"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M65,44.5 A13.5,13.5 0,0 1,65 63.5"
+        android:strokeColor="#FF38BDF8"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M71.5,41 A19,19 0,0 1,71.5 67"
+        android:strokeAlpha="0.7"
+        android:strokeColor="#FF7DD3FC"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.2" />
+
+    <!-- Sleek center console dock pedestal -->
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M45,75.5 L63,75.5 A1.5,1.5 0,0 1,64.5 77 L64.5,77 A1.5,1.5 0,0 1,63 78.5 L45,78.5 A1.5,1.5 0,0 1,43.5 77 L43.5,77 A1.5,1.5 0,0 1,45 75.5 Z" />
+</vector>

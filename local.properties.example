@@ -1,0 +1,13 @@
+# Copy this file to local.properties (which is gitignored) before building.
+# These values are optional: if omitted, you can configure them inside the app Settings screen.
+
+sdk.dir=/path/to/Android/Sdk
+
+# Public HTTPS URL of your Tesla AA Hub (Cloudflare Tunnel / reverse proxy)
+tesla.relay.url=https://tesla.example.com
+
+# Base domain for local hotspot 0 MB mode (must differ from the public relay host)
+tesla.local.domain=local.example.com
+
+# Shared secret matching RELAY_TOKEN in your Docker Hub .env
+tesla.relay.token=CHANGE_ME_TO_YOUR_RELAY_TOKEN

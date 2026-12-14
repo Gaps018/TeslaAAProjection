@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Tesla AA Projection</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <main id="stage" class="stage">
+        <canvas id="video-canvas" aria-label="Android Auto Video Surface"></canvas>
+        <video id="mse-video" class="hidden" autoplay muted playsinline></video>
+        <audio id="media-session-anchor" class="hidden" playsinline loop></audio>
+
+        <!-- Transparent interaction layer preventing browser scroll/zoom while capturing multi-touch -->
+        <div id="touch-layer" aria-label="Touch Input Overlay"></div>
+
+        <!-- Non-intrusive transport prompt when Local 0 MB becomes available on Relay -->
+        <div class="toast-region" role="region" aria-label="Notificaciones de transporte">
+            <div id="local-available-toast" class="transport-toast" popover="manual">
+                <div class="transport-toast-body">
+                    <strong class="transport-toast-title">Wi-Fi Local (0 MB) disponible</strong>
+                    <span class="transport-toast-sub">Cambia para proyectar sin gastar datos móviles.</span>
+                </div>
+                <div class="transport-toast-actions">
+                    <button id="btn-toast-switch-local" class="btn btn-primary" type="button">Cambiar a 0 MB</button>
+                    <button id="btn-toast-dismiss" class="btn" type="button" popovertarget="local-available-toast" popovertargetaction="hide">Cerrar</button>
+                </div>
+            </div>
+        </div>
+        <div id="sr-live-region" class="sr-only" aria-live="polite"></div>
+
+        <!-- Waiting / Connection / Pairing overlay -->
+        <section id="connection-banner" class="connection-banner">
+            <div class="banner-card">
+                <div id="banner-spinner" class="spinner" aria-hidden="true"></div>
+                <h1 id="banner-title" class="banner-title">Tesla AA Projection</h1>
+                <p id="banner-subtitle" class="banner-subtitle">Conectando al stream H.264 del teléfono...</p>
+
+                <div id="pairing-panel" class="pairing-panel hidden">
+                    <form id="pair-code-form" class="pair-code-form" autocomplete="off">
+                        <label for="pair-code-input" class="pair-code-label">
+                            Pulsa «Vincular nuevo coche» en la app del móvil e introduce el código temporal de 6 dígitos:
+                        </label>
+                        <div class="pair-code-row">
+                            <input
+                                id="pair-code-input"
+                                class="pair-code-input"
+                                type="text"
+                                inputmode="numeric"
+                                pattern="[0-9]*"
+                                maxlength="7"
+                                placeholder="000 000"
+                                aria-label="Código de vinculación de 6 dígitos"
+                            />
+                            <button id="btn-pair-code-submit" class="btn btn-primary" type="submit">
+                                Vincular coche
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </section>
+
+        <!-- Toggle button for HUD -->
+        <button id="hud-toggle" class="hud-toggle" type="button" aria-expanded="false" aria-controls="hud">
+            HUD
+        </button>
+
+        <!-- Collapsible Telemetry & Diagnostic HUD -->
+        <aside id="hud" class="hud is-collapsed" aria-label="Telemetría y controles">
+            <header class="hud-header">
+                <span class="hud-title">Tesla AA</span>
+                <span id="badge-engine" class="badge">WebCodecs</span>
+            </header>
+
+            <dl class="hud-grid">
+                <div>
+                    <dt>Transporte</dt>
+                    <dd id="stat-transport">—</dd>
+                </div>
+                <div>
+                    <dt>Video WS</dt>
+                    <dd id="stat-ws-video">Conectando...</dd>
+                </div>
+                <div>
+                    <dt>Audio WS</dt>
+                    <dd id="stat-ws-audio">Conectando...</dd>
+                </div>
+                <div>
+                    <dt>Input WS</dt>
+                    <dd id="stat-ws-input">Conectando...</dd>
+                </div>
+                <div>
+                    <dt>Resolución</dt>
+                    <dd id="stat-res">—</dd>
+                </div>
+                <div>
+                    <dt>Códec</dt>
+                    <dd id="stat-codec">—</dd>
+                </div>
+                <div>
+                    <dt>FPS</dt>
+                    <dd id="stat-fps">0</dd>
+                </div>
+                <div>
+                    <dt>Cola / Drop</dt>
+                    <dd id="stat-queue">0 / 0</dd>
+                </div>
+                <div>
+                    <dt>RTT Ping</dt>
+                    <dd id="stat-rtt">— ms</dd>
+                </div>
+                <div>
+                    <dt>Último toque</dt>
+                    <dd id="stat-touch">—</dd>
+                </div>
+            </dl>
+
+            <div class="hud-media-controls" aria-label="Controles multimedia y voz">
+                <button id="btn-media-prev" class="btn btn-icon" type="button" aria-label="Pista anterior">⏮ Ant.</button>
+                <button id="btn-media-play" class="btn btn-icon" type="button" aria-label="Reproducir o pausar">⏯ Play/Pausa</button>
+                <button id="btn-media-next" class="btn btn-icon" type="button" aria-label="Siguiente pista">⏭ Sig.</button>
+                <button id="btn-voice" class="btn btn-icon" type="button" aria-label="Asistente de voz">🎙️ Voz</button>
+            </div>
+
+            <div class="hud-actions">
+                <button id="btn-audio" class="btn" type="button">🔊 Audio: ON</button>
+                <button id="btn-theme" class="btn" type="button">🌓 Auto</button>
+                <button id="btn-fit" class="btn" type="button" aria-pressed="false">⛶ Ajustar</button>
+                <button id="btn-keyframe" class="btn" type="button">Forzar IDR</button>
+                <button id="btn-fullscreen" class="btn" type="button">Pantalla completa</button>
+                <button id="btn-transport" class="btn btn-secondary hidden" type="button">Probar Local 0 MB</button>
+                <button id="btn-switch-engine" class="btn btn-secondary" type="button">Modo MSE</button>
+            </div>
+        </aside>
+    </main>
+
+    <script src="/jmuxer.min.js"></script>
+    <script src="/app.js"></script>
+</body>
+</html>
