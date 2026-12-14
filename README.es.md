@@ -2,6 +2,8 @@
 
 # TeslaAAProjection
 
+[![Invítame a un café en Ko-fi](https://img.shields.io/badge/Ko--fi-Inv%C3%ADtame%20a%20un%20caf%C3%A9-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/gaps018)
+
 Proyecta **Android Auto** directamente en el navegador de tu **Tesla** — **sin necesidad de root** — usando una arquitectura **híbrida Local-First (0 MB de datos móviles por Hotspot Wi-Fi)** con respaldo automático por **Hub Relay autohospedado**.
 
 > Creado y mantenido por **Gaps018** (`v1.6.0`) bajo licencia **GNU General Public License v3.0** ([LICENSE](LICENSE)).
@@ -144,6 +146,14 @@ Si modificas archivos en `app/src/main/assets/web/`, sincronízalos con el Docke
 ```bash
 bash relay/docker-hub/sync-assets.sh
 ```
+
+---
+
+## Apoya el proyecto
+
+Si **TeslaAAProjection** te resulta útil en tu Tesla y quieres apoyar su desarrollo, puedes invitarme a un café en Ko-fi:
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/gaps018)
 
 ---
 
