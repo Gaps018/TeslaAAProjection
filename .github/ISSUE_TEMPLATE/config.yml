@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Setup Guide (English)
+    url: https://github.com/Gaps018/TeslaAAProjection/blob/main/README.md
+    about: Step-by-step installation guide for Docker Hub, Android Auto, and Tesla browser
+  - name: Guía de instalación (Español)
+    url: https://github.com/Gaps018/TeslaAAProjection/blob/main/README.es.md
+    about: Guía paso a paso en español
+  - name: Support on Ko-fi
+    url: https://ko-fi.com/gaps018
+    about: Buy me a coffee if TeslaAAProjection helps you on the road

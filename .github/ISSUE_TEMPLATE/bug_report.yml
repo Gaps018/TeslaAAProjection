@@ -1,0 +1,54 @@
+name: Bug Report / Reportar fallo
+description: Report a bug in the Android app, Docker Hub, or Tesla browser viewer
+title: "[Bug]: "
+labels: [ "bug" ]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **TeslaAAProjection**! Please fill in the details below so we can reproduce the issue.
+  - type: input
+    id: version
+    attributes:
+      label: App Version
+      placeholder: e.g. v1.6.0
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Android Device & OS Version
+      placeholder: e.g. Pixel 9 / Android 15
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Hub / Relay Backend Used
+      options:
+        - Docker Hub (Docker Compose / Dockhand)
+        - Cloudflare Worker
+        - Node Relay
+        - Local DDNS Only
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly, including steps to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs (Redacted)
+      description: Paste any relevant Docker or Android logs. Redact tokens, domains, and IPs.
+      render: shell
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy Checklist
+      options:
+        - label: I removed all private tokens (RELAY_TOKEN, CF_API_TOKEN), VIEWER_SECRET_PATH, real domains, and public IPs.
+          required: true

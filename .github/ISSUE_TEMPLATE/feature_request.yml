@@ -1,0 +1,17 @@
+name: Feature Request / Sugerencia
+description: Suggest a new feature or improvement for TeslaAAProjection
+title: "[Feature]: "
+labels: [ "enhancement" ]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Description
+      description: Clearly explain what you would like added and how it helps while driving or self-hosting.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Optional notes on existing workarounds or configuration options.
