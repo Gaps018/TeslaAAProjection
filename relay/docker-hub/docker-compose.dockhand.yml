@@ -1,0 +1,87 @@
+# Stack listo para pegar en Dockhand / Portainer (sin necesidad de compilar imagen Dockerfile).
+# IMPORTANTE: antes de levantar este stack, copia `server.js` y la carpeta `public/` en `/opt/tesla-aa-hub/`
+# en tu host Docker (si `server.js` no existe todavía, Docker creará una carpeta vacía con ese nombre).
+
+services:
+  tesla-aa-hub:
+    image: node:22-alpine
+    container_name: tesla-aa-hub
+    restart: unless-stopped
+    working_dir: /app
+    command: ["node", "/app/server.js"]
+    ports:
+      - "${BIND_IP:-0.0.0.0}:${HOST_PORT:-8787}:8787"
+    environment:
+      PORT: "8787"
+      HOST: "0.0.0.0"
+      RELAY_TOKEN: ${RELAY_TOKEN}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN}
+      VIEWER_SECRET_PATH: ${VIEWER_SECRET_PATH:-}
+      ALLOWED_ROOM_ID: ${ALLOWED_ROOM_ID:-}
+      LOCAL_BASE_DOMAIN: ${LOCAL_BASE_DOMAIN}
+      CF_API_TOKEN: ${CF_API_TOKEN}
+      CF_ZONE_ID: ${CF_ZONE_ID:-}
+      LOCAL_CERT_DIR: /certs/live/${LOCAL_BASE_DOMAIN}
+      DATA_DIR: /data
+      WEB_DIR: /app/public
+    volumes:
+      - /opt/tesla-aa-hub/server.js:/app/server.js:ro
+      - /opt/tesla-aa-hub/public:/app/public:ro
+      - hub_data:/data
+      - certbot_conf:/certs:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  certbot-wildcard:
+    image: certbot/dns-cloudflare:latest
+    container_name: tesla-aa-certbot
+    restart: unless-stopped
+    environment:
+      CF_API_TOKEN: ${CF_API_TOKEN}
+      LOCAL_BASE_DOMAIN: ${LOCAL_BASE_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - certbot_conf:/etc/letsencrypt
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        echo "dns_cloudflare_api_token = $${CF_API_TOKEN}" > /tmp/cf.ini
+        chmod 600 /tmp/cf.ini
+        if [ ! -f "/etc/letsencrypt/live/$${LOCAL_BASE_DOMAIN}/fullchain.pem" ]; then
+          certbot certonly \
+            --dns-cloudflare \
+            --dns-cloudflare-credentials /tmp/cf.ini \
+            --dns-cloudflare-propagation-seconds 30 \
+            --non-interactive \
+            --agree-tos \
+            -m "$${ACME_EMAIL}" \
+            --cert-name "$${LOCAL_BASE_DOMAIN}" \
+            -d "*.$${LOCAL_BASE_DOMAIN}" \
+            -d "$${LOCAL_BASE_DOMAIN}"
+        fi
+        trap exit TERM INT
+        while :; do
+          certbot renew --dns-cloudflare-credentials /tmp/cf.ini --quiet || true
+          sleep 12h &
+          wait $$!
+        done
+
+  # Opcional: descomenta este bloque solo si aún no tienes un contenedor cloudflared corriendo aparte.
+  # Si lo activas, añade CLOUDFLARE_TUNNEL_TOKEN a tu .env / variables de Dockhand.
+  # cloudflared:
+  #   image: cloudflare/cloudflared:latest
+  #   container_name: tesla-aa-cloudflared
+  #   restart: unless-stopped
+  #   command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+  #   depends_on:
+  #     - tesla-aa-hub
+
+volumes:
+  hub_data:
+  certbot_conf:

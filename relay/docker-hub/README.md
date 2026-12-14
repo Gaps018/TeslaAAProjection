@@ -45,11 +45,34 @@ Necesitas un dominio propio gestionado en **Cloudflare DNS** (plan gratuito vál
    docker compose up -d --build
    ```
 
-### Opción B — Si gestionas los contenedores con Dockhand / Portainer
+### Opción B — Si gestionas los contenedores con Dockhand / Portainer (sin compilar imagen)
 
-> **Aviso importante**: si montas `server.js` o `public/` como volúmenes en un compose adaptado para Dockhand, **crea/copia primero el archivo `server.js` y la carpeta `public/` en el host antes de pulsar Deploy/Start**. Si no existen todavía, Docker creará una carpeta vacía llamada `server.js` y Node fallará al arrancar.
+Si usas **Dockhand** o **Portainer**, ya incluimos el archivo [`docker-compose.dockhand.yml`](docker-compose.dockhand.yml) listo para pegar directamente (usa la imagen oficial `node:22-alpine` + `certbot/dns-cloudflare:latest`, sin necesitar `Dockerfile` ni build).
 
-Usando el `Dockerfile` incluido (`docker compose up -d --build`), `server.js` y `public/` quedan integrados en la propia imagen y evitas ese problema.
+> **Aviso muy importante antes de pulsar Deploy**: si montas `/opt/tesla-aa-hub/server.js` sin que exista previamente como **archivo**, Docker creará una carpeta vacía llamada `server.js` y el contenedor fallará. Descarga los archivos en el host primero.
+
+1. **Prepara la carpeta en tu host Docker** (Proxmox LXC / VM / Linux):
+   ```bash
+   sudo mkdir -p /opt/tesla-aa-hub/public
+   cd /opt/tesla-aa-hub
+
+   # Descarga server.js y los 4 archivos de public/ desde GitHub (rama main):
+   curl -fsSL https://raw.githubusercontent.com/Gaps018/TeslaAAProjection/main/relay/docker-hub/server.js -o /opt/tesla-aa-hub/server.js
+   for f in index.html style.css app.js jmuxer.min.js; do
+     curl -fsSL "https://raw.githubusercontent.com/Gaps018/TeslaAAProjection/main/relay/docker-hub/public/$f" -o "/opt/tesla-aa-hub/public/$f"
+   done
+
+   # Comprueba que server.js es un ARCHIVO (empieza por '-', NO por 'd'):
+   ls -la /opt/tesla-aa-hub/server.js /opt/tesla-aa-hub/public
+   ```
+   *(Si en tu servidor ya clonaste el repo, equivale a copiar `relay/docker-hub/server.js` y `relay/docker-hub/public/*` a `/opt/tesla-aa-hub/`.)*
+2. **Crea el Stack en Dockhand / Portainer**:
+   - Pega el contenido de [`docker-compose.dockhand.yml`](docker-compose.dockhand.yml) en el editor del Stack.
+   - Si todavía no tienes un contenedor `cloudflared` aparte en ese host, puedes descomentar el bloque opcional `cloudflared:` al final de ese Compose y añadir `CLOUDFLARE_TUNNEL_TOKEN` en las variables.
+3. **Añade las variables en el apartado Environment / `.env` de Dockhand**:
+   - Pega las variables de la tabla de la **Sección 3** (`RELAY_TOKEN`, `PUBLIC_ORIGIN`, `VIEWER_SECRET_PATH`, `LOCAL_BASE_DOMAIN`, `CF_API_TOKEN`, `ACME_EMAIL`, etc.) y pulsa **Deploy**.
+4. **Cómo actualizar cuando salga una nueva versión del visor o del Hub**:
+   - Vuelve a ejecutar los `curl` del paso 1 (o copia los nuevos `server.js` y `public/*`) en `/opt/tesla-aa-hub/` y pulsa **Restart** sobre `tesla-aa-hub` en Dockhand.
 
 ---
 
