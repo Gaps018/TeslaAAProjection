@@ -182,6 +182,14 @@ data class ProjectionState(
         get() = connectionMode == ConnectionMode.HYBRID_LOCAL_FIRST ||
             connectionMode == ConnectionMode.REVERSE_RELAY
 
+    val isHubConfigured: Boolean
+        get() {
+            val cleanUrl = relayServerUrl.trim()
+            return cleanUrl.isNotEmpty() &&
+                !cleanUrl.contains("example.com", ignoreCase = true) &&
+                relayAuthToken.trim().isNotEmpty()
+        }
+
     val activeCarTransport: ActiveCarTransport
         get() = when {
             localVideoClients > 0 && relayVideoClients > 0 -> ActiveCarTransport.BOTH
@@ -195,7 +203,7 @@ data class ProjectionState(
         const val DEFAULT_HTTPS_PORT = 8443
         const val DEFAULT_DOMAIN = "local.example.com"
         const val DEFAULT_VIRTUAL_TUNNEL_IP = "198.18.0.1"
-        const val DEFAULT_RELAY_URL = "https://tesla.example.com"
+        const val DEFAULT_RELAY_URL = ""
 
         fun resolveModeFromToggles(localEnabled: Boolean, relayEnabled: Boolean): ConnectionMode = when {
             localEnabled && relayEnabled -> ConnectionMode.HYBRID_LOCAL_FIRST

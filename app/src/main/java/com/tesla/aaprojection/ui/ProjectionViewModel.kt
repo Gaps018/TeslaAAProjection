@@ -34,6 +34,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 
 class ProjectionViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -301,11 +304,72 @@ class ProjectionViewModel(application: Application) : AndroidViewModel(applicati
         return token
     }
 
+    suspend fun testHubConnection(rawUrl: String): Result<String> = withContext(Dispatchers.IO) {
+        val baseUrl = ManagedHubClient.normalizeHubBaseUrl(rawUrl)
+            ?: return@withContext Result.failure(
+                IllegalArgumentException("URL inválida (usa https://tesla.tudominio.com)")
+            )
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL("$baseUrl/api/health").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6_000
+                readTimeout = 6_000
+                instanceFollowRedirects = true
+            }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+                ?.trim()
+                .orEmpty()
+            if (code == 200 && body.equals("ok", ignoreCase = true)) {
+                Result.success("Hub accesible: $baseUrl")
+            } else {
+                val snippet = body.take(80)
+                Result.failure(
+                    IllegalStateException("HTTP $code${if (snippet.isNotEmpty()) " ($snippet)" else ""}")
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(
+                IllegalStateException(e.message ?: "No se pudo conectar con $baseUrl", e)
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun applyRelayConfig() {
         val current = uiState.value
-        ProjectionPreferences.saveRelayServerUrl(app.applicationContext, current.relayServerUrl)
-        ProjectionPreferences.saveRelayAuthToken(app.applicationContext, current.relayAuthToken)
-        ProjectionPreferences.saveRelayViewerPin(app.applicationContext, current.relayViewerPin)
+        val normalizedUrl = current.relayServerUrl.trim().let { raw ->
+            if (raw.isEmpty()) "" else (ManagedHubClient.normalizeHubBaseUrl(raw) ?: raw)
+        }
+        val cleanToken = current.relayAuthToken.trim()
+        val cleanPin = current.relayViewerPin.trim()
+
+        ProjectionPreferences.saveRelayServerUrl(app.applicationContext, normalizedUrl)
+        ProjectionPreferences.saveRelayAuthToken(app.applicationContext, cleanToken)
+        ProjectionPreferences.saveRelayViewerPin(app.applicationContext, cleanPin)
+
+        val shouldSwitchToHybrid = normalizedUrl.isNotEmpty() &&
+            cleanToken.isNotEmpty() &&
+            !current.isRelayMethodEnabled
+        if (shouldSwitchToHybrid) {
+            ProjectionPreferences.saveConnectionMode(app.applicationContext, ConnectionMode.HYBRID_LOCAL_FIRST)
+        }
+
+        app.container.updateState {
+            it.copy(
+                relayServerUrl = normalizedUrl,
+                relayAuthToken = cleanToken,
+                relayViewerPin = cleanPin,
+                connectionMode = if (shouldSwitchToHybrid) ConnectionMode.HYBRID_LOCAL_FIRST else it.connectionMode
+            )
+        }
+
         if (current.isRunning) {
             ProjectionForegroundService.reconfigureConnection(app.applicationContext)
         }

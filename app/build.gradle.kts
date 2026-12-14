@@ -28,13 +28,13 @@ android {
         applicationId = "com.tesla.aaprojection"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.5.3"
+        versionCode = 10
+        versionName = "1.6.0"
 
         buildConfigField(
             "String",
             "DEFAULT_RELAY_URL",
-            "\"${escapeBuildConfigString(localProp("tesla.relay.url", "https://tesla.example.com"))}\""
+            "\"${escapeBuildConfigString(localProp("tesla.relay.url", ""))}\""
         )
         buildConfigField(
             "String",
@@ -68,6 +68,18 @@ android {
         }
     }
 
+    signingConfigs {
+        val keystorePath = System.getenv("KEYSTORE_PATH")?.trim().orEmpty()
+        if (keystorePath.isNotEmpty() && file(keystorePath).isFile) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD").orEmpty()
+                keyAlias = System.getenv("KEY_ALIAS").orEmpty()
+                keyPassword = System.getenv("KEY_PASSWORD").orEmpty()
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
@@ -76,6 +88,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

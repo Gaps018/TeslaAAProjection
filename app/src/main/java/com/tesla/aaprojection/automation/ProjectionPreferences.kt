@@ -93,7 +93,7 @@ object ProjectionPreferences {
         buildLocalDomain: String = ProjectionState.DEFAULT_DOMAIN,
         buildCfApiToken: String = ""
     ): PreconfiguredConnectionResolution {
-        val cleanBuildUrl = buildRelayUrl.trim().ifBlank { ProjectionState.DEFAULT_RELAY_URL }
+        val cleanBuildUrl = buildRelayUrl.trim()
         val cleanBuildToken = buildRelayToken.trim()
         val cleanBuildPin = buildRelayPin.trim()
         val cleanBuildLocalDomain = buildLocalDomain.trim().ifBlank { ProjectionState.DEFAULT_DOMAIN }
@@ -119,11 +119,7 @@ object ProjectionPreferences {
             }
         }
 
-        val resolvedMode = savedMode ?: when {
-            cleanBuildToken.isNotEmpty() -> ConnectionMode.HYBRID_LOCAL_FIRST
-            sdkInt >= 35 -> ConnectionMode.CLOUDFLARE_DDNS_LOCAL
-            else -> ConnectionMode.LEGACY_VPN_TUNNEL
-        }
+        val resolvedMode = savedMode ?: ConnectionMode.HYBRID_LOCAL_FIRST
 
         val relayHost = RelayWireCodec.normalizeRelayPhoneUri(cleanBuildUrl)?.host?.lowercase()
         val trimmedSavedDomain = savedLocalDomain.trim()

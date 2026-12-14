@@ -98,6 +98,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -246,8 +247,8 @@ fun ProjectionDashboardScreen(
                 state.relayStatus to TeslaSemanticColors.warning
             state.relayHealth == SyncHealth.ERROR ->
                 state.relayStatus to MaterialTheme.colorScheme.error
-            state.relayAuthToken.isBlank() ->
-                "Configura el servidor en Ajustes → Avanzado" to TeslaSemanticColors.warning
+            state.relayAuthToken.isBlank() || state.relayServerUrl.isBlank() ->
+                "Introduce la URL y el Token de tu Hub arriba" to TeslaSemanticColors.warning
             else ->
                 "Pulsa INICIAR y abre $primaryUrl" to MaterialTheme.colorScheme.onSurfaceVariant
         }
@@ -257,8 +258,8 @@ fun ProjectionDashboardScreen(
             SyncHealth.SYNCING -> "Conectando con $relayHost..." to MaterialTheme.colorScheme.primary
             SyncHealth.WARNING -> state.relayStatus to TeslaSemanticColors.warning
             SyncHealth.ERROR -> state.relayStatus to MaterialTheme.colorScheme.error
-            SyncHealth.IDLE -> if (state.relayAuthToken.isBlank()) {
-                "Configura el servidor en Ajustes → Avanzado" to TeslaSemanticColors.warning
+            SyncHealth.IDLE -> if (state.relayAuthToken.isBlank() || state.relayServerUrl.isBlank()) {
+                "Introduce la URL y el Token de tu Hub arriba" to TeslaSemanticColors.warning
             } else {
                 "Pulsa INICIAR y abre $primaryUrl" to MaterialTheme.colorScheme.onSurfaceVariant
             }
@@ -558,13 +559,23 @@ fun ProjectionDashboardScreen(
                         onClosePairWindow = { viewModel.closePairWindow() },
                         onEnableLocalMethod = { viewModel.setLocalMethodEnabled(true) },
                         onEnableRelayMethod = { viewModel.setRelayMethodEnabled(true) },
-                        onEnableAutoSwitchToLocal = { viewModel.setAutoSwitchToLocal(true) }
+                        onEnableAutoSwitchToLocal = { viewModel.setAutoSwitchToLocal(true) },
+                        onRelayUrlChanged = viewModel::updateRelayServerUrl,
+                        onRelayTokenChanged = viewModel::updateRelayAuthToken,
+                        onTestHubConnection = viewModel::testHubConnection,
+                        onApplyRelayConfig = {
+                            viewModel.applyRelayConfig()
+                            uiScope.launch {
+                                snackbarHostState.showSnackbar("Configuración del Hub guardada")
+                            }
+                        }
                     )
 
                     DashboardTab.SETTINGS -> SettingsTabContent(
                         state = state,
                         carrierIp = carrierEndpoint?.ipAddress,
                         hasBtConnectPermission = hasBtConnectPermission,
+                        onTestHubConnection = viewModel::testHubConnection,
                         onToggleLocalMethod = viewModel::setLocalMethodEnabled,
                         onToggleRelayMethod = viewModel::setRelayMethodEnabled,
                         onToggleAutoSwitchToLocal = viewModel::setAutoSwitchToLocal,
@@ -890,7 +901,11 @@ private fun HomeTabContent(
     onClosePairWindow: () -> Unit,
     onEnableLocalMethod: () -> Unit,
     onEnableRelayMethod: () -> Unit,
-    onEnableAutoSwitchToLocal: () -> Unit
+    onEnableAutoSwitchToLocal: () -> Unit,
+    onRelayUrlChanged: (String) -> Unit,
+    onRelayTokenChanged: (String) -> Unit,
+    onTestHubConnection: suspend (String) -> Result<String>,
+    onApplyRelayConfig: () -> Unit
 ) {
     val scrollState = rememberScrollState()
     val relayEnabledMode = state.connectionMode == ConnectionMode.REVERSE_RELAY ||
@@ -909,6 +924,17 @@ private fun HomeTabContent(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        if (!state.isHubConfigured) {
+            HubQuickSetupCard(
+                state = state,
+                initiallyExpanded = true,
+                onRelayUrlChanged = onRelayUrlChanged,
+                onRelayTokenChanged = onRelayTokenChanged,
+                onTestHubConnection = onTestHubConnection,
+                onApplyRelayConfig = onApplyRelayConfig
+            )
+        }
+
         if (relayEnabledMode && !state.relayPairCode.isNullOrBlank()) {
             ActivePairWindowCard(
                 code = state.relayPairCode,
@@ -1033,11 +1059,15 @@ private fun HomeTabContent(
                     icon = Icons.Default.Language,
                     iconTint = MaterialTheme.colorScheme.secondary,
                     iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    title = "Abre $primaryUrl en el Tesla",
+                    title = if (primaryUrl.isNotBlank()) "Abre $primaryUrl en el Tesla" else "Configura tu Hub Docker arriba",
                     subtitle = primarySubtitle,
                     subtitleColor = primarySubtitleColor,
                     trailingIcon = Icons.Default.ContentCopy,
-                    onClick = { onCopyUrl(primaryUrl) }
+                    onClick = {
+                        if (primaryUrl.isNotBlank()) {
+                            onCopyUrl(primaryUrl)
+                        }
+                    }
                 )
 
                 if (relayEnabledMode && state.isRelayConnected && state.relayPairCode.isNullOrBlank()) {
@@ -1606,6 +1636,7 @@ private fun SettingsTabContent(
     state: ProjectionState,
     carrierIp: String?,
     hasBtConnectPermission: Boolean,
+    onTestHubConnection: suspend (String) -> Result<String>,
     onToggleLocalMethod: (Boolean) -> Unit,
     onToggleRelayMethod: (Boolean) -> Unit,
     onToggleAutoSwitchToLocal: (Boolean) -> Unit,
@@ -1648,6 +1679,15 @@ private fun SettingsTabContent(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        HubQuickSetupCard(
+            state = state,
+            initiallyExpanded = !state.isHubConfigured,
+            onRelayUrlChanged = onRelayUrlChanged,
+            onRelayTokenChanged = onRelayTokenChanged,
+            onTestHubConnection = onTestHubConnection,
+            onApplyRelayConfig = onApplyRelayConfig
+        )
+
         ConnectionPreferencesCard(
             state = state,
             onToggleLocalMethod = onToggleLocalMethod,
@@ -1720,6 +1760,205 @@ private fun SettingsTabContent(
         )
 
         Spacer(modifier = Modifier.height(96.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HubQuickSetupCard(
+    state: ProjectionState,
+    initiallyExpanded: Boolean,
+    onRelayUrlChanged: (String) -> Unit,
+    onRelayTokenChanged: (String) -> Unit,
+    onTestHubConnection: suspend (String) -> Result<String>,
+    onApplyRelayConfig: () -> Unit
+) {
+    var expanded by rememberSaveable(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
+    var showToken by rememberSaveable { mutableStateOf(false) }
+    var isTesting by remember { mutableStateOf(false) }
+    var testOk by remember { mutableStateOf<Boolean?>(null) }
+    var testMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    val configuredHost = remember(state.relayServerUrl) {
+        RelayWireCodec.normalizeRelayPhoneUri(state.relayServerUrl)?.host
+            ?: state.relayServerUrl.trim()
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f)),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (!state.isHubConfigured) {
+                TeslaSemanticColors.warning.copy(alpha = 0.7f)
+            } else {
+                TeslaSemanticColors.cardBorder
+            }
+        ),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Hub,
+                    contentDescription = null,
+                    tint = if (state.isHubConfigured) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        TeslaSemanticColors.warning
+                    }
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (state.isHubConfigured) "Servidor Hub configurado" else "Configura tu Hub Docker",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (state.isHubConfigured) {
+                            configuredHost.ifBlank { state.relayServerUrl }
+                        } else {
+                            "Introduce solo la URL pública y el RELAY_TOKEN de tu servidor"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Contraer" else "Expandir"
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = state.relayServerUrl,
+                        onValueChange = {
+                            testMessage = null
+                            onRelayUrlChanged(it)
+                        },
+                        label = { Text("URL de tu Hub HTTPS") },
+                        placeholder = { Text("https://tesla.tudominio.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = state.relayAuthToken,
+                        onValueChange = {
+                            testMessage = null
+                            onRelayTokenChanged(it)
+                        },
+                        label = { Text("Token del Hub (RELAY_TOKEN)") },
+                        placeholder = { Text("El mismo RELAY_TOKEN de tu .env") },
+                        singleLine = true,
+                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showToken = !showToken }) {
+                                Icon(
+                                    imageVector = if (showToken) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showToken) "Ocultar token" else "Mostrar token"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    testMessage?.let { msg ->
+                        val ok = testOk == true
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (ok) MaterialTheme.colorScheme.secondaryContainer else TeslaSemanticColors.dangerContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (ok) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = if (ok) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (ok) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        TeslaSemanticColors.onDangerContainer
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    isTesting = true
+                                    val result = onTestHubConnection(state.relayServerUrl)
+                                    isTesting = false
+                                    result.onSuccess { successMsg ->
+                                        testOk = true
+                                        testMessage = successMsg
+                                    }.onFailure { err ->
+                                        testOk = false
+                                        testMessage = err.message ?: "Error al conectar"
+                                    }
+                                }
+                            },
+                            enabled = !isTesting && state.relayServerUrl.isNotBlank(),
+                            modifier = Modifier.defaultMinSize(minHeight = 46.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            if (isTesting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(if (isTesting) "Probando..." else "Probar conexión")
+                        }
+
+                        Button(
+                            onClick = {
+                                onApplyRelayConfig()
+                                if (state.relayServerUrl.isNotBlank() && state.relayAuthToken.isNotBlank()) {
+                                    expanded = false
+                                }
+                            },
+                            modifier = Modifier.defaultMinSize(minHeight = 46.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Guardar")
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

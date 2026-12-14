@@ -106,20 +106,22 @@ class ProjectionPreferencesTest {
     }
 
     @Test
-    fun freshInstallWithoutBakedToken_usesApiLevelFallback() {
-        val api37 = ProjectionPreferences.resolvePreconfiguredConnection(
+    fun freshInstallWithoutBakedToken_defaultsToHybridLocalFirstWithBlankUrl() {
+        val result = ProjectionPreferences.resolvePreconfiguredConnection(
             sdkInt = 37,
             savedMode = null,
             savedRelayUrl = "",
             savedRelayToken = "",
             savedRelayPin = "",
             savedFingerprint = "",
-            buildRelayUrl = "https://tesla.example.com",
+            buildRelayUrl = "",
             buildRelayToken = "",
             buildRelayPin = ""
         )
-        assertFalse(api37.didApplyPreconfig)
-        assertEquals(ConnectionMode.CLOUDFLARE_DDNS_LOCAL, api37.connectionMode)
+        assertFalse(result.didApplyPreconfig)
+        assertEquals(ConnectionMode.HYBRID_LOCAL_FIRST, result.connectionMode)
+        assertEquals("", result.relayServerUrl)
+        assertEquals("", result.relayAuthToken)
 
         val api34 = ProjectionPreferences.resolvePreconfiguredConnection(
             sdkInt = 34,
@@ -128,11 +130,12 @@ class ProjectionPreferencesTest {
             savedRelayToken = "",
             savedRelayPin = "",
             savedFingerprint = "",
-            buildRelayUrl = "https://tesla.example.com",
+            buildRelayUrl = "",
             buildRelayToken = "",
             buildRelayPin = ""
         )
         assertFalse(api34.didApplyPreconfig)
-        assertEquals(ConnectionMode.LEGACY_VPN_TUNNEL, api34.connectionMode)
+        assertEquals(ConnectionMode.HYBRID_LOCAL_FIRST, api34.connectionMode)
+        assertEquals("", api34.relayServerUrl)
     }
 }
