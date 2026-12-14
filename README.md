@@ -4,7 +4,7 @@
 
 Project **Android Auto** directly onto your **Tesla** in-car browser — **no root required** — using a **hybrid Local-First (0 MB cellular data over Wi-Fi Hotspot)** architecture with automatic **Self-Hosted Relay** fallback.
 
-> Created and maintained by **Gaps018** (`v1.5.3`) under the **GNU General Public License v3.0** ([LICENSE](LICENSE)).
+> Created and maintained by **Gaps018** (`v1.6.0`) under the **GNU General Public License v3.0** ([LICENSE](LICENSE)).
 
 ---
 
@@ -38,44 +38,80 @@ flowchart LR
 
 ---
 
-## Quick Start
+## Complete Setup Guide (Zero to Driving)
 
-### 1. Deploy the Docker Hub (Recommended)
+> **Total setup time: ~8 minutes (1-time setup, no root, no Android Studio required).**
 
-See the complete Docker & Cloudflare Tunnel setup guide in [`relay/docker-hub/README.md`](relay/docker-hub/README.md).
+### Step 1 — Server Setup (Cloudflare + Docker)
 
-Summary:
-1. Copy [`relay/docker-hub/.env.example`](relay/docker-hub/.env.example) to `.env` on your server and set:
-   - `RELAY_TOKEN` (long shared secret)
-   - `PUBLIC_ORIGIN` (e.g., `https://tesla.example.com`)
-   - `VIEWER_SECRET_PATH` (recommended secret entry slug)
-   - `LOCAL_BASE_DOMAIN` (e.g., `l.example.com` for local 0 MB wildcard DNS)
-   - `CF_API_TOKEN` & `ACME_EMAIL` (Cloudflare Zone DNS Edit + Let's Encrypt wildcard cert)
-   - Optional `ALLOWED_ROOM_ID` (leave empty, or pass comma-separated room IDs to restrict access)
-2. Route `PUBLIC_ORIGIN` through **Cloudflare Tunnel** to `HOST_PORT` (default `8787`).
-3. Start the stack (`relay/docker-hub/docker-compose.yml`) and verify `https://tesla.example.com/api/health`.
+1. **Cloudflare prerequisites**:
+   - Have a domain on Cloudflare (free plan works).
+   - Create a Cloudflare API Token (**Edit zone DNS** template: `Zone · DNS · Edit` for your domain).
+   - In **Cloudflare Tunnel**, point a public hostname (e.g. `https://tesla.example.com`) to `http://<DOCKER_HOST_IP>:8787`.
+2. **Deploy the Docker Hub**:
+   - **With `docker compose`**: copy [`relay/docker-hub/`](relay/docker-hub/), copy `.env.example` to `.env`, fill in your values, and run `docker compose up -d --build`.
+   - **With Dockhand / Portainer** (no build needed): follow **Option B** in [`relay/docker-hub/README.md`](relay/docker-hub/README.md) using [`docker-compose.dockhand.yml`](relay/docker-hub/docker-compose.dockhand.yml) (download `server.js` + `public/*` first, then paste the stack and env vars).
+3. **Key `.env` variables**:
+   - `RELAY_TOKEN`: long random secret shared with your phone app.
+   - `PUBLIC_ORIGIN`: `https://tesla.example.com` (no trailing slash).
+   - `VIEWER_SECRET_PATH` *(recommended)*: secret entry slug (unauthorized root visitors receive `404`).
+   - `LOCAL_BASE_DOMAIN`: dedicated subdomain for 0 MB local DNS & wildcard TLS (e.g. `l.example.com`, distinct from `tesla.example.com`).
+   - `CF_API_TOKEN` & `ACME_EMAIL`: used only on the server for DNS updates + Let's Encrypt `*.l.example.com` cert.
+   - `ALLOWED_ROOM_ID` *(optional)*: leave unset, or comma-separated room IDs (`id1,id2`).
+4. **Verify**: wait ~35s for the first wildcard cert, then check `curl https://tesla.example.com/api/health` returns `ok`.
 
-> Alternative backends are also available in [`relay/cloudflare-worker/README.md`](relay/cloudflare-worker/README.md) and [`relay/node-relay/README.md`](relay/node-relay/README.md).
+> Full Docker, Dockhand, and alternative backend guides: [`relay/docker-hub/README.md`](relay/docker-hub/README.md), [`relay/cloudflare-worker/README.md`](relay/cloudflare-worker/README.md), [`relay/node-relay/README.md`](relay/node-relay/README.md).
 
-### 2. Build the Android App
+---
 
-1. Copy [`local.properties.example`](local.properties.example) to `local.properties` and point `sdk.dir` to your Android SDK:
+### Step 2 — Android Phone Setup (1-Time)
+
+1. **Install the APK**: download the latest signed `TeslaAAProjection-vX.Y.Z.apk` from [**Releases**](../../releases).
+2. **Connect to your Hub (2 fields)**:
+   - Open the app and fill in the **Configure your Docker Hub** card on the home screen:
+     - **Hub HTTPS URL**: `https://tesla.example.com`
+     - **Hub Token (`RELAY_TOKEN`)**: exact same `RELAY_TOKEN` from your server `.env`
+   - Tap **Probar conexión** (must show green `ok`), then **Guardar** (automatically enables **Hybrid Local-First 0 MB** mode).
+3. **Enable Android Auto Head Unit Server** *(required without root)*:
+   - Open **Phone Settings → Android Auto → tap "Version" 10 times** to unlock Developer settings.
+   - Tap the `⋮` menu → **Start head unit server** *(or enable the Accessibility service inside the app's Settings so it starts/stops automatically with your Hotspot)*.
+4. **Recommended permissions** (in Android Settings / app Settings):
+   - Grant **Notifications** and **Bluetooth** (for auto-launch when connecting to your Tesla).
+   - Set **Battery optimization → Unrestricted** so Android doesn't kill projection in the background.
+
+---
+
+### Step 3 — Tesla Browser & Wi-Fi Hotspot (1-Time per Phone)
+
+1. Turn on your phone's **Wi-Fi Hotspot** (or enable auto-Hotspot in app Settings).
+2. In your Tesla's Wi-Fi menu, connect to your phone's Hotspot and check **"Remain connected in Drive"** (*Permanecer conectado en marcha*) so the Tesla keeps Wi-Fi active when shifting into Drive (otherwise it falls back to cellular Relay).
+3. Tap **INICIAR** in the Android app.
+4. In the Tesla browser, open `https://tesla.example.com/<VIEWER_SECRET_PATH>` (or `https://tesla.example.com` if stealth mode is disabled) and enter the **6-digit pairing code** shown in the app.
+5. **Multi-phone & live HUD**:
+   - The Tesla browser remembers up to **5 paired phones** and auto-switches to whichever paired phone comes online. Use `+ Vincular móvil` or reopen your secret URL anytime to add another phone without losing previous ones.
+   - The top-right HUD pill shows live transport: green (`Local 0 MB · HUD`), amber (`Relay Datos · HUD`), or red (`Móvil offline · HUD`).
+
+---
+
+### Quick Troubleshooting
+
+| Symptom | Cause & Fix |
+| :--- | :--- |
+| App stays waiting for video / black screen | Start Android Auto's **Head Unit Server** (Developer settings → *Start head unit server*) or enable Accessibility auto-management. |
+| Drops from `Local 0 MB` to `Relay` when shifting to Drive | In the Tesla Wi-Fi settings for your phone Hotspot, enable **"Remain connected in Drive"**. |
+| Tesla browser shows `404` | `VIEWER_SECRET_PATH` is active and cookie isn't set yet — open `https://tesla.example.com/<VIEWER_SECRET_PATH>`. |
+| `node: /app/server.js` fails on Dockhand (`EISDIR`) | Docker created an empty `server.js` folder because the file didn't exist before Deploy. Delete the folder and download `server.js` first (see [`relay/docker-hub/README.md`](relay/docker-hub/README.md)). |
+
+---
+
+### Build from Source (Optional)
+
+1. Copy [`local.properties.example`](local.properties.example) to `local.properties` and set `sdk.dir` (leaving `tesla.relay.url` / `tesla.relay.token` empty for clean community builds, or set your own for personal builds):
    ```bash
    cp local.properties.example local.properties
-   ```
-   *(Optional)* You can also set `tesla.relay.url`, `tesla.local.domain`, and `tesla.relay.token` in `local.properties` to preconfigure builds, or leave them out and configure everything inside the app's Settings screen.
-   > **Security warning**: Never publish a compiled APK whose `local.properties` contains your private `tesla.relay.token`.
-2. Build the APK:
-   ```bash
    ./gradlew assembleDebug
    ```
-
-### 3. Pair Your Tesla Browser
-
-1. Open **TeslaAAProjection** on your phone and tap **Iniciar** (enable your phone's Wi-Fi Hotspot for 0 MB local projection).
-2. In your Tesla browser, open your public URL (or `https://tesla.example.com/<VIEWER_SECRET_PATH>` if configured).
-3. Enter the **6-digit pairing code** shown in the Android app.
-4. To pair a second driver's phone later without losing the first one, tap `+ Vincular otro móvil` in the HUD / waiting banner or reopen your secret entry URL.
+   > **Security warning**: Never publish a compiled APK whose `local.properties` contains your private `tesla.relay.token`.
 
 ---
 
