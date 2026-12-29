@@ -197,15 +197,9 @@ class TeslaDnsVpnService : VpnService() {
 
         val VIRTUAL_IP_PRESETS: List<VirtualIpPreset> = listOf(
             VirtualIpPreset(
-                ip = "169.254.88.1",
-                label = "169.254.88.1 (Link-Local)",
+                ip = "169.254.18.1",
+                label = "169.254.18.1 (Link-Local)",
                 note = "Android 15/16 + Tesla · Recomendada (sin servidor)",
-                safety = VirtualIpSafety.IANA_UNROUTABLE_SAFE
-            ),
-            VirtualIpPreset(
-                ip = "169.254.77.1",
-                label = "169.254.77.1 (Alt.)",
-                note = "Link-Local alternativa",
                 safety = VirtualIpSafety.IANA_UNROUTABLE_SAFE
             ),
             VirtualIpPreset(

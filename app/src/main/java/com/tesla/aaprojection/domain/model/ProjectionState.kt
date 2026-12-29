@@ -147,6 +147,7 @@ data class ProjectionState(
     val isMicRecording: Boolean = false,
     val certificateInfo: CertificateMetadata? = null,
     val isVpnActive: Boolean = false,
+    val isHotspotActive: Boolean = false,
     val autoStartOnBluetooth: Boolean = true,
     val autoStopOnBluetoothDisconnect: Boolean = true,
     val targetBluetoothFilter: String = "",
@@ -205,7 +206,7 @@ data class ProjectionState(
         const val DEFAULT_HTTP_PORT = 8080
         const val DEFAULT_HTTPS_PORT = 8443
         const val DEFAULT_DOMAIN = "local.example.com"
-        const val DEFAULT_VIRTUAL_TUNNEL_IP = "169.254.88.1"
+        const val DEFAULT_VIRTUAL_TUNNEL_IP = "169.254.18.1"
         const val DEFAULT_RELAY_URL = ""
 
         fun resolveModeFromToggles(localEnabled: Boolean, relayEnabled: Boolean): ConnectionMode = when {

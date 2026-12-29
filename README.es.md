@@ -6,14 +6,15 @@
 
 Proyecta **Android Auto** directamente en el navegador de tu **Tesla** — **sin necesidad de root** — usando una arquitectura **híbrida Local-First (0 MB de datos móviles por Hotspot Wi-Fi)** con respaldo automático por **Hub Relay autohospedado**.
 
-> Creado y mantenido por **Gaps018** (`v1.7.1`) bajo licencia **GNU General Public License v3.0** ([LICENSE](LICENSE)).
+> Creado y mantenido por **Gaps018** (`v1.8.0`) bajo licencia **GNU General Public License v3.0** ([LICENSE](LICENSE)).
 
 ---
 
 ## Características principales
 
-- **Interfaz minimalista Obsidian OLED y selector desplegable de modo**: Estética oscura limpia estilo cockpit con un botón compacto en la barra superior (`Directo ▾` / `Hub Docker ▾`) que adapta automáticamente los ajustes visibles según el modo elegido.
-  - **Modo Directo (Sin servidor / Sin Docker)**: Crea una VPN local aislada solo para esta app (`169.254.88.1:8080`, RFC 3927 — compatible con Android 15/16 y el navegador del Tesla sin tocar Maps, Waze ni tus datos móviles). Sin Docker, sin dominio y **0 MB de datos móviles** por tu Hotspot.
+- **Interfaz Obsidian OLED y fondo cockpit reactivo**: Estética oscura limpia con halo reactivo según estado, selector desplegable compacto en la barra superior (`Directo ▾` / `Hub Docker ▾`), detector en vivo de Hotspot Wi-Fi y botón de vista previa en el móvil.
+- **Vídeo H.264 WASM Canvas (sin pantalla negra en HTTP)**: Decodificación `@yume-chan/h264bsd` (Apache 2.0) sobre WebGL `<canvas>` en Modo Directo HTTP (`http://169.254.18.1:8080`, 30 FPS óptimos), manteniendo `WebCodecs HW` en HTTPS Hub Docker (60 FPS).
+  - **Modo Directo (Sin servidor / Sin Docker)**: Crea una VPN local aislada solo para esta app (`169.254.18.1:8080`, RFC 3927 — compatible con Android 15/16 y el navegador del Tesla sin tocar Maps, Waze ni tus datos móviles). Sin Docker, sin dominio y **0 MB de datos móviles** por tu Hotspot. El HUD permanece oculto para dejar la pantalla 100 % limpia (toque largo 2 s en la esquina superior derecha o `#hud` para mostrarlo).
   - **Modo Hub Docker (HTTPS + Relay)**: Dominio HTTPS propio, certificado wildcard (`*.l.example.com`) para **0 MB en local**, **respaldo automático por Relay**, **hasta 5 móviles por coche** y ruta sigilo `VIEWER_SECRET_PATH` (`404`).
   - La interfaz adapta automáticamente los ajustes visibles según el modo elegido.
 - **Detector de permisos en vivo**: Comprueba automáticamente los permisos necesarios y recomendados del modo activo (VPN local, conflicto con otra VPN, Notificaciones, Batería sin restricciones, Bluetooth, Accesibilidad y Micrófono) con botón de activación directa en 1 toque.
@@ -54,7 +55,7 @@ Ideal si quieres Android Auto en el Tesla al instante, **sin servidor, sin domin
 2. Abre **TeslaAAProjection** — el **Modo Directo (Sin servidor)** viene seleccionado por defecto en instalaciones limpias.
 3. Pulsa los botones del **Detector de permisos** en pantalla para activar los que falten (**VPN local**, **Notificaciones**, **Batería sin restricciones**, y opcionalmente **Bluetooth** / **Accesibilidad**). Desconecta cualquier otra VPN (WireGuard/Tailscale) mientras uses este modo.
 4. Activa el **Servidor de unidad principal** de Android Auto (*Ajustes → Android Auto → pulsa 10 veces en «Versión» → `⋮` → Iniciar servidor de unidad principal*) o deja que Accesibilidad lo gestione solo.
-5. Enciende el **Hotspot Wi-Fi** del móvil, conecta el Tesla marcando **«Permanecer conectado en marcha»** (*Remain connected in Drive*), pulsa **INICIAR** y guarda en favoritos **`http://169.254.88.1:8080`** en el navegador del Tesla.
+5. Enciende el **Hotspot Wi-Fi** del móvil, conecta el Tesla marcando **«Permanecer conectado en marcha»** (*Remain connected in Drive*), pulsa **INICIAR** y guarda en favoritos **`http://169.254.18.1:8080`** en el navegador del Tesla.
 
 ---
 

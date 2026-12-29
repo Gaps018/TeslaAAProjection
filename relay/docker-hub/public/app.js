@@ -29,6 +29,7 @@
     const stageEl = document.getElementById("stage");
     const canvas = document.getElementById("video-canvas");
     const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+    const wasmCanvas = document.getElementById("wasm-canvas");
     const mseVideo = document.getElementById("mse-video");
     const mediaSessionAnchor = document.getElementById("media-session-anchor");
     const touchLayer = document.getElementById("touch-layer");
@@ -46,6 +47,7 @@
 
     const hudEl = document.getElementById("hud");
     const hudToggleBtn = document.getElementById("hud-toggle");
+    const hudCloseBtn = document.getElementById("hud-close");
     const hudToggleTransportEl = document.getElementById("hud-toggle-transport");
     const badgeTransportEl = document.getElementById("badge-transport");
     const badgeEngineEl = document.getElementById("badge-engine");
@@ -88,7 +90,7 @@
         marginHeight: 0
     };
 
-    let activeEngineMode = "VideoDecoder" in window ? "webcodecs" : "mse";
+    let activeEngineMode = "VideoDecoder" in window ? "webcodecs" : "wasm";
     let videoDecoder = null;
     let decoderConfigured = false;
     let hasReceivedKeyframe = false;
@@ -96,6 +98,18 @@
     let cachedConfigBytes = null;
     let lastKeyframeRequestMs = 0;
     let webCodecsErrorCount = 0;
+
+    let wasmModulePromise = null;
+    let wasmModule = null;
+    let wasmDecoder = null;
+    let wasmRenderer = null;
+    let wasmPicId = 0;
+    let wasmReady = false;
+    let wasmHasReceivedKeyframe = false;
+    let hasRenderedWasmFrame = false;
+    let wasmErrorCount = 0;
+    let wasmInitFailed = false;
+    let wasmPendingQueue = [];
 
     let jmuxerInstance = null;
     let jmuxerLoadingPromise = null;
@@ -152,6 +166,9 @@
     let effectiveNightDark = false;
     let fitMode = localStorage.getItem("tesla_aa_fit_mode") === "cover" ? "cover" : "contain";
     let hudAutoCollapseTimer = null;
+    let hudLongPressTimer = null;
+    let hudLongPressStartX = 0;
+    let hudLongPressStartY = 0;
     let viewportResizeTimer = null;
     const darkSchemeMedia = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
@@ -472,6 +489,7 @@
     function applyFitMode() {
         const isCover = fitMode === "cover";
         canvas.classList.toggle("fit-cover", isCover);
+        if (wasmCanvas) wasmCanvas.classList.toggle("fit-cover", isCover);
         mseVideo.classList.toggle("fit-cover", isCover);
         layoutMseVideo();
         if (btnFit) {
@@ -484,13 +502,19 @@
         const { activeWidth, activeHeight } = getActiveStreamDimensions();
         statResEl.textContent = `${activeWidth}×${activeHeight}`;
         statCodecEl.textContent = streamInfo.codec;
-        badgeEngineEl.textContent = activeEngineMode === "webcodecs" ? "WebCodecs HW" : "JMuxer MSE";
+        badgeEngineEl.textContent = activeEngineMode === "webcodecs"
+            ? "WebCodecs HW"
+            : activeEngineMode === "wasm"
+              ? "WASM Canvas"
+              : "JMuxer MSE";
         const isRawIpv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(location.hostname);
         btnSwitchEngine.textContent = activeEngineMode === "webcodecs"
-            ? "Modo MSE"
-            : (!window.isSecureContext && location.protocol === "http:" && !isRawIpv4
-                ? "WebCodecs (HTTPS :8443)"
-                : "Modo WebCodecs");
+            ? "Modo WASM"
+            : activeEngineMode === "wasm"
+              ? "Modo MSE"
+              : (!window.isSecureContext && location.protocol === "http:" && !isRawIpv4
+                  ? "WebCodecs (HTTPS :8443)"
+                  : ("VideoDecoder" in window ? "Modo WebCodecs" : "Modo WASM"));
         layoutMseVideo();
     }
 
@@ -736,6 +760,464 @@
         }
     }
 
+    function createWasmYuvRenderer(targetCanvas) {
+        if (!targetCanvas) return null;
+
+        let gl = null;
+        try {
+            gl = targetCanvas.getContext("webgl", {
+                alpha: false,
+                antialias: false,
+                depth: false,
+                stencil: false,
+                preserveDrawingBuffer: false,
+                powerPreference: "high-performance"
+            }) || targetCanvas.getContext("experimental-webgl", { alpha: false, depth: false });
+        } catch (_) {
+            gl = null;
+        }
+
+        if (gl) {
+            const vertSrc = `
+                attribute vec2 a_pos;
+                attribute vec2 a_uv;
+                varying vec2 v_uv;
+                void main() {
+                    gl_Position = vec4(a_pos, 0.0, 1.0);
+                    v_uv = a_uv;
+                }
+            `;
+            const fragSrc = `
+                precision mediump float;
+                varying vec2 v_uv;
+                uniform sampler2D u_y;
+                uniform sampler2D u_u;
+                uniform sampler2D u_v;
+                void main() {
+                    float y = texture2D(u_y, v_uv).r;
+                    float u = texture2D(u_u, v_uv).r - 0.5;
+                    float v = texture2D(u_v, v_uv).r - 0.5;
+                    float r = y + 1.402 * v;
+                    float g = y - 0.344136 * u - 0.714136 * v;
+                    float b = y + 1.772 * u;
+                    gl_FragColor = vec4(r, g, b, 1.0);
+                }
+            `;
+            const compileShader = (type, src) => {
+                const sh = gl.createShader(type);
+                gl.shaderSource(sh, src);
+                gl.compileShader(sh);
+                if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+                    gl.deleteShader(sh);
+                    return null;
+                }
+                return sh;
+            };
+            const vs = compileShader(gl.VERTEX_SHADER, vertSrc);
+            const fs = compileShader(gl.FRAGMENT_SHADER, fragSrc);
+            if (vs && fs) {
+                const program = gl.createProgram();
+                gl.attachShader(program, vs);
+                gl.attachShader(program, fs);
+                gl.linkProgram(program);
+                if (gl.getProgramParameter(program, gl.LINK_STATUS)) {
+                    gl.useProgram(program);
+                    const posBuf = gl.createBuffer();
+                    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+                    gl.bufferData(
+                        gl.ARRAY_BUFFER,
+                        new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+                        gl.STATIC_DRAW
+                    );
+                    const posLoc = gl.getAttribLocation(program, "a_pos");
+                    gl.enableVertexAttribArray(posLoc);
+                    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+                    const uvBuf = gl.createBuffer();
+                    const uvLoc = gl.getAttribLocation(program, "a_uv");
+                    gl.enableVertexAttribArray(uvLoc);
+
+                    const makeTex = (unit, uniformName) => {
+                        const tex = gl.createTexture();
+                        gl.activeTexture(gl.TEXTURE0 + unit);
+                        gl.bindTexture(gl.TEXTURE_2D, tex);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                        gl.uniform1i(gl.getUniformLocation(program, uniformName), unit);
+                        return tex;
+                    };
+
+                    const texY = makeTex(0, "u_y");
+                    const texU = makeTex(1, "u_u");
+                    const texV = makeTex(2, "u_v");
+                    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+                    let lastCropKey = "";
+                    const uvArray = new Float32Array(8);
+
+                    return {
+                        type: "webgl",
+                        draw(picture) {
+                            const info = picture.info;
+                            const fw = info.picWidth;
+                            const fh = info.picHeight;
+                            if (fw <= 0 || fh <= 0) return false;
+                            const cw = fw >> 1;
+                            const ch = fh >> 1;
+                            const yLen = fw * fh;
+                            const cLen = cw * ch;
+                            if (!picture.bytes || picture.bytes.length < yLen + cLen * 2) return false;
+
+                            const baseCrop = info.croppingFlag && info.cropParams
+                                ? info.cropParams
+                                : { cropLeftOffset: 0, cropTopOffset: 0, cropOutWidth: fw, cropOutHeight: fh };
+                            const cropLeft = Math.max(0, baseCrop.cropLeftOffset || 0);
+                            const cropTop = Math.max(0, baseCrop.cropTopOffset || 0);
+                            const cropW = Math.max(1, Math.min(fw - cropLeft, baseCrop.cropOutWidth || fw));
+                            const cropH = Math.max(1, Math.min(fh - cropTop, baseCrop.cropOutHeight || fh));
+
+                            const scaleX = cropW / Math.max(1, streamInfo.width);
+                            const scaleY = cropH / Math.max(1, streamInfo.height);
+                            const mw = Math.max(0, Math.min(streamInfo.width - 2, streamInfo.marginWidth || 0));
+                            const mh = Math.max(0, Math.min(streamInfo.height - 2, streamInfo.marginHeight || 0));
+                            const marginLeft = Math.round(mw * 0.5 * scaleX);
+                            const marginTop = Math.round(mh * 0.5 * scaleY);
+                            const activeW = Math.max(1, Math.min(cropW, cropW - Math.round(mw * scaleX)));
+                            const activeH = Math.max(1, Math.min(cropH, cropH - Math.round(mh * scaleY)));
+
+                            if (targetCanvas.width !== activeW || targetCanvas.height !== activeH) {
+                                targetCanvas.width = activeW;
+                                targetCanvas.height = activeH;
+                                gl.viewport(0, 0, activeW, activeH);
+                            }
+
+                            const uMin = (cropLeft + marginLeft) / fw;
+                            const uMax = (cropLeft + marginLeft + activeW) / fw;
+                            const vTop = (cropTop + marginTop) / fh;
+                            const vBot = (cropTop + marginTop + activeH) / fh;
+                            const cropKey = `${uMin.toFixed(4)},${uMax.toFixed(4)},${vTop.toFixed(4)},${vBot.toFixed(4)}`;
+                            if (cropKey !== lastCropKey) {
+                                lastCropKey = cropKey;
+                                uvArray[0] = uMin; uvArray[1] = vBot;
+                                uvArray[2] = uMax; uvArray[3] = vBot;
+                                uvArray[4] = uMin; uvArray[5] = vTop;
+                                uvArray[6] = uMax; uvArray[7] = vTop;
+                                gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
+                                gl.bufferData(gl.ARRAY_BUFFER, uvArray, gl.STATIC_DRAW);
+                                gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 0, 0);
+                            }
+
+                            const bytes = picture.bytes;
+                            gl.activeTexture(gl.TEXTURE0);
+                            gl.bindTexture(gl.TEXTURE_2D, texY);
+                            gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, fw, fh, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, bytes.subarray(0, yLen));
+
+                            gl.activeTexture(gl.TEXTURE1);
+                            gl.bindTexture(gl.TEXTURE_2D, texU);
+                            gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, cw, ch, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, bytes.subarray(yLen, yLen + cLen));
+
+                            gl.activeTexture(gl.TEXTURE2);
+                            gl.bindTexture(gl.TEXTURE_2D, texV);
+                            gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, cw, ch, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, bytes.subarray(yLen + cLen, yLen + cLen * 2));
+
+                            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                            return true;
+                        },
+                        dispose() {
+                            try {
+                                gl.deleteTexture(texY);
+                                gl.deleteTexture(texU);
+                                gl.deleteTexture(texV);
+                                gl.deleteBuffer(posBuf);
+                                gl.deleteBuffer(uvBuf);
+                                gl.deleteProgram(program);
+                                gl.deleteShader(vs);
+                                gl.deleteShader(fs);
+                            } catch (_) {}
+                        }
+                    };
+                }
+            }
+        }
+
+        // Software 2D YUV420 -> RGBA fallback if WebGL is unavailable
+        const ctx2d = targetCanvas.getContext("2d", { alpha: false });
+        if (!ctx2d) return null;
+        let imageData = null;
+        return {
+            type: "2d",
+            draw(picture) {
+                const info = picture.info;
+                const fw = info.picWidth;
+                const fh = info.picHeight;
+                if (fw <= 0 || fh <= 0) return false;
+                const cw = fw >> 1;
+                const ch = fh >> 1;
+                const yLen = fw * fh;
+                const cLen = cw * ch;
+                const bytes = picture.bytes;
+                if (!bytes || bytes.length < yLen + cLen * 2) return false;
+
+                const baseCrop = info.croppingFlag && info.cropParams
+                    ? info.cropParams
+                    : { cropLeftOffset: 0, cropTopOffset: 0, cropOutWidth: fw, cropOutHeight: fh };
+                const cropLeft = Math.max(0, baseCrop.cropLeftOffset || 0);
+                const cropTop = Math.max(0, baseCrop.cropTopOffset || 0);
+                const cropW = Math.max(1, Math.min(fw - cropLeft, baseCrop.cropOutWidth || fw));
+                const cropH = Math.max(1, Math.min(fh - cropTop, baseCrop.cropOutHeight || fh));
+
+                const scaleX = cropW / Math.max(1, streamInfo.width);
+                const scaleY = cropH / Math.max(1, streamInfo.height);
+                const mw = Math.max(0, Math.min(streamInfo.width - 2, streamInfo.marginWidth || 0));
+                const mh = Math.max(0, Math.min(streamInfo.height - 2, streamInfo.marginHeight || 0));
+                const startX = cropLeft + Math.round(mw * 0.5 * scaleX);
+                const startY = cropTop + Math.round(mh * 0.5 * scaleY);
+                const activeW = Math.max(1, Math.min(fw - startX, cropW - Math.round(mw * scaleX)));
+                const activeH = Math.max(1, Math.min(fh - startY, cropH - Math.round(mh * scaleY)));
+
+                if (targetCanvas.width !== activeW || targetCanvas.height !== activeH || !imageData) {
+                    targetCanvas.width = activeW;
+                    targetCanvas.height = activeH;
+                    imageData = ctx2d.createImageData(activeW, activeH);
+                }
+                const out = imageData.data;
+                const uBase = yLen;
+                const vBase = yLen + cLen;
+                let dst = 0;
+                for (let row = 0; row < activeH; row++) {
+                    const yRow = (startY + row) * fw;
+                    const cRow = ((startY + row) >> 1) * cw;
+                    for (let col = 0; col < activeW; col++) {
+                        const sx = startX + col;
+                        const y = bytes[yRow + sx];
+                        const cIdx = cRow + (sx >> 1);
+                        const u = bytes[uBase + cIdx] - 128;
+                        const v = bytes[vBase + cIdx] - 128;
+                        out[dst++] = Math.min(255, Math.max(0, y + ((359 * v) >> 8)));
+                        out[dst++] = Math.min(255, Math.max(0, y - ((88 * u + 183 * v) >> 8)));
+                        out[dst++] = Math.min(255, Math.max(0, y + ((454 * u) >> 8)));
+                        out[dst++] = 255;
+                    }
+                }
+                ctx2d.putImageData(imageData, 0, 0);
+                return true;
+            },
+            dispose() {
+                imageData = null;
+            }
+        };
+    }
+
+    function resetWasmDecoder() {
+        if (wasmDecoder) {
+            try {
+                wasmDecoder.delete();
+            } catch (_) {}
+            wasmDecoder = null;
+        }
+        wasmPicId = 0;
+        wasmHasReceivedKeyframe = false;
+        hasRenderedWasmFrame = false;
+        wasmPendingQueue = [];
+        if (wasmModule && wasmReady && !wasmInitFailed) {
+            try {
+                wasmDecoder = new wasmModule.Decoder();
+            } catch (err) {
+                console.warn("WASM Decoder re-init failed:", err);
+                wasmDecoder = null;
+            }
+        }
+    }
+
+    async function ensureWasmDecoderReady() {
+        if (wasmInitFailed) return false;
+        if (wasmReady && wasmDecoder) return true;
+        if (!wasmRenderer && wasmCanvas) {
+            wasmRenderer = createWasmYuvRenderer(wasmCanvas);
+            if (!wasmRenderer) {
+                wasmInitFailed = true;
+                return false;
+            }
+        }
+        if (!wasmModulePromise) {
+            wasmModulePromise = import("/h264bsd.mjs")
+                .then(async (mod) => {
+                    const factory = mod && (mod.default || mod);
+                    if (typeof factory !== "function") {
+                        throw new Error("h264bsd factory missing");
+                    }
+                    const instance = await factory({
+                        locateFile: (p) => `/${p}`
+                    });
+                    wasmModule = instance;
+                    wasmDecoder = new wasmModule.Decoder();
+                    wasmReady = true;
+                    return true;
+                })
+                .catch((err) => {
+                    console.warn("h264bsd WASM load failed, falling back to MSE:", err);
+                    wasmInitFailed = true;
+                    wasmReady = false;
+                    return false;
+                });
+        }
+        const ok = await wasmModulePromise;
+        if (ok && wasmPendingQueue.length > 0 && activeEngineMode === "wasm") {
+            const pending = wasmPendingQueue.splice(0, wasmPendingQueue.length);
+            for (const item of pending) {
+                handleFrameWasm(item.flags, item.payload);
+            }
+        }
+        return ok;
+    }
+
+    function drawWasmPicture(picture) {
+        if (!picture || !wasmRenderer) return false;
+        const drawn = wasmRenderer.draw(picture);
+        if (drawn) {
+            hasRenderedWasmFrame = true;
+            wasmErrorCount = 0;
+            renderedFramesWindow++;
+            hideBanner();
+        }
+        return drawn;
+    }
+
+    function feedBytesToWasmDecoder(chunkBytes) {
+        if (!wasmDecoder || !wasmModule || !chunkBytes || chunkBytes.length === 0) return;
+        const resultCodes = wasmModule.DecodeResultCode || { Error: 3, ParamSetError: 4, MemoryError: 5 };
+        let offset = 0;
+        let guard = 0;
+        while (offset < chunkBytes.length && guard < 128) {
+            guard++;
+            const slice = offset === 0 ? chunkBytes : chunkBytes.subarray(offset);
+            let res;
+            try {
+                res = wasmDecoder.decode(slice, wasmPicId++);
+            } catch (err) {
+                console.warn("WASM decode threw:", err);
+                wasmErrorCount++;
+                break;
+            }
+            if (!res) break;
+            if (res.picture) {
+                drawWasmPicture(res.picture);
+                const extra = res.extraPictureCount || 0;
+                for (let i = 0; i < extra; i++) {
+                    const nextPic = wasmDecoder.getNextPicture();
+                    if (nextPic) drawWasmPicture(nextPic);
+                }
+            }
+            if (res.code === resultCodes.Error || res.code === resultCodes.ParamSetError || res.code === resultCodes.MemoryError) {
+                wasmErrorCount++;
+            }
+            const consumed = typeof res.read === "number" ? res.read : 0;
+            if (consumed <= 0) break;
+            offset += consumed;
+        }
+    }
+
+    function handleFrameWasm(flags, nalPayload) {
+        const isConfig = (flags & FLAG_CONFIG) !== 0;
+        const isKey = (flags & FLAG_KEYFRAME) !== 0;
+
+        if (isConfig) {
+            cachedConfigBytes = nalPayload.slice();
+            const parsedCodec = extractCodecFromSps(cachedConfigBytes);
+            if (parsedCodec && parsedCodec !== streamInfo.codec) {
+                streamInfo.codec = parsedCodec;
+                updateHudMetadata();
+            }
+            if (wasmReady && wasmDecoder) {
+                feedBytesToWasmDecoder(cachedConfigBytes);
+            }
+            return;
+        }
+
+        if (!wasmReady || !wasmDecoder) {
+            if (!wasmInitFailed) {
+                if (isKey) {
+                    wasmPendingQueue = [{ flags, payload: nalPayload.slice() }];
+                } else if (wasmPendingQueue.length > 0 && wasmPendingQueue.length < 15) {
+                    wasmPendingQueue.push({ flags, payload: nalPayload.slice() });
+                }
+                ensureWasmDecoderReady().then((ok) => {
+                    if (!ok && activeEngineMode === "wasm") {
+                        switchToMseFallback("Fallback automático a JMuxer MSE...", true);
+                    }
+                });
+            }
+            return;
+        }
+
+        if (!isKey && !wasmHasReceivedKeyframe) {
+            droppedFramesTotal++;
+            requestKeyframeThrottled(KEYFRAME_RETRY_INTERVAL_MS);
+            return;
+        }
+
+        let chunkBytes = nalPayload;
+        if (isKey) {
+            if (!startsWithSpsNal(nalPayload)) {
+                if (!cachedConfigBytes) {
+                    requestKeyframeThrottled(KEYFRAME_RETRY_INTERVAL_MS);
+                    return;
+                }
+                chunkBytes = concatUint8Arrays(cachedConfigBytes, nalPayload);
+            }
+            wasmHasReceivedKeyframe = true;
+            setWaitingForKeyframe(false);
+            if (keyframeWatchdogTimer) {
+                clearTimeout(keyframeWatchdogTimer);
+                keyframeWatchdogTimer = null;
+            }
+        }
+
+        feedBytesToWasmDecoder(chunkBytes);
+
+        if (!hasRenderedWasmFrame && wasmErrorCount >= 8 && activeEngineMode === "wasm") {
+            console.warn("WASM decoder failed on current stream profile, switching to MSE");
+            switchToMseFallback("Perfil H.264 no compatible con WASM · usando MSE...", true);
+        } else if (wasmErrorCount >= 16) {
+            wasmErrorCount = 0;
+            wasmHasReceivedKeyframe = false;
+            setWaitingForKeyframe(true);
+            requestKeyframeThrottled();
+        }
+    }
+
+    async function switchToWasm(reason, force = false) {
+        if (!force && activeEngineMode === "wasm") return;
+        activeEngineMode = "wasm";
+        resetWebCodecsDecoder();
+        if (jmuxerInstance) {
+            try { jmuxerInstance.destroy(); } catch (_) {}
+            jmuxerInstance = null;
+        }
+        jmuxerReady = false;
+        mseHasReceivedKeyframe = false;
+        canvas.classList.add("hidden");
+        mseVideo.classList.add("hidden");
+        if (wasmCanvas) wasmCanvas.classList.remove("hidden");
+        wasmErrorCount = 0;
+        wasmHasReceivedKeyframe = false;
+        hasRenderedWasmFrame = false;
+        setWaitingForKeyframe(true);
+        updateHudMetadata();
+        if (reason) showBanner(reason);
+        const ok = await ensureWasmDecoderReady();
+        if (!ok) {
+            await switchToMseFallback("Fallback automático a JMuxer MSE...", true);
+            return;
+        }
+        if (cachedConfigBytes && wasmDecoder) {
+            feedBytesToWasmDecoder(cachedConfigBytes);
+        }
+        requestKeyframeThrottled();
+    }
+
     function loadOptionalJMuxerScript() {
         if (typeof window.JMuxer === "function") return Promise.resolve(true);
         if (jmuxerLoadingPromise) return jmuxerLoadingPromise;
@@ -847,15 +1329,20 @@
             }
         }
 
-        renderedFramesWindow++;
-        hideBanner();
+        if (mseVideo.readyState >= 2 && mseVideo.videoWidth > 0) {
+            renderedFramesWindow++;
+            hideBanner();
+        }
     }
 
     async function switchToMseFallback(reason, force = false) {
         if (!force && activeEngineMode === "mse") return;
         activeEngineMode = "mse";
         resetWebCodecsDecoder();
+        wasmHasReceivedKeyframe = false;
+        hasRenderedWasmFrame = false;
         canvas.classList.add("hidden");
+        if (wasmCanvas) wasmCanvas.classList.add("hidden");
         mseVideo.classList.remove("hidden");
         updateHudMetadata();
         if (reason) showBanner(reason);
@@ -874,7 +1361,7 @@
             }
             showBanner(
                 isRawIpv4
-                    ? "WebCodecs HW requiere HTTPS por dominio (:8443). En IP directa se usa JMuxer MSE."
+                    ? "En IP directa HTTP se usa WASM Canvas (sin HTTPS)."
                     : "Este navegador no soporta WebCodecs VideoDecoder."
             );
             return;
@@ -891,7 +1378,10 @@
         }
         jmuxerReady = false;
         mseHasReceivedKeyframe = false;
+        wasmHasReceivedKeyframe = false;
+        hasRenderedWasmFrame = false;
         mseVideo.classList.add("hidden");
+        if (wasmCanvas) wasmCanvas.classList.add("hidden");
         canvas.classList.remove("hidden");
         updateHudMetadata();
         resetWebCodecsDecoder();
@@ -935,10 +1425,15 @@
             setStatStatus(statWsVideoEl, "Conectado", "ok");
             setWaitingForKeyframe(true);
             hasReceivedKeyframe = false;
+            wasmHasReceivedKeyframe = false;
             mseHasReceivedKeyframe = false;
             keyframeWatchdogTimer = setTimeout(() => {
                 keyframeWatchdogTimer = null;
-                const gotKey = activeEngineMode === "webcodecs" ? hasReceivedKeyframe : mseHasReceivedKeyframe;
+                const gotKey = activeEngineMode === "webcodecs"
+                    ? hasReceivedKeyframe
+                    : activeEngineMode === "wasm"
+                      ? hasRenderedWasmFrame
+                      : mseHasReceivedKeyframe;
                 if (!gotKey && wsVideo === socket && socket.readyState === WebSocket.OPEN) {
                     lastKeyframeRequestMs = 0;
                     requestKeyframeThrottled();
@@ -974,6 +1469,8 @@
                         if (codecOrResChanged) {
                             if (activeEngineMode === "webcodecs") {
                                 resetWebCodecsDecoder();
+                            } else if (activeEngineMode === "wasm") {
+                                resetWasmDecoder();
                             } else if (jmuxerInstance) {
                                 try {
                                     jmuxerInstance.destroy();
@@ -1007,6 +1504,8 @@
 
             if (activeEngineMode === "webcodecs") {
                 handleFrameWebCodecs(flags, timestampUs, nalPayload);
+            } else if (activeEngineMode === "wasm") {
+                handleFrameWasm(flags, nalPayload);
             } else {
                 handleFrameJMuxer(flags, nalPayload);
             }
@@ -1355,6 +1854,9 @@
         if (activeEngineMode === "webcodecs" && hasRenderedCanvasFrame && canvas.width > 0 && canvas.height > 0) {
             streamW = canvas.width;
             streamH = canvas.height;
+        } else if (activeEngineMode === "wasm" && hasRenderedWasmFrame && wasmCanvas && wasmCanvas.width > 0 && wasmCanvas.height > 0) {
+            streamW = wasmCanvas.width;
+            streamH = wasmCanvas.height;
         } else if (activeEngineMode === "mse") {
             const mseGeom = getMseGeometry();
             streamW = mseGeom.activeWidth;
@@ -1458,13 +1960,52 @@
         return pointers;
     }
 
+    function cancelHudLongPress() {
+        if (hudLongPressTimer) {
+            clearTimeout(hudLongPressTimer);
+            hudLongPressTimer = null;
+        }
+    }
+
+    function maybeStartHudLongPress(clientX, clientY, activePointersCount) {
+        cancelHudLongPress();
+        if (activePointersCount !== 1) return;
+        const rect = touchLayer.getBoundingClientRect();
+        if (clientX < rect.right - 72 || clientY > rect.top + 72) return;
+        hudLongPressStartX = clientX;
+        hudLongPressStartY = clientY;
+        hudLongPressTimer = setTimeout(() => {
+            hudLongPressTimer = null;
+            isMouseDragging = false;
+            sendBinaryTouch(TOUCH_ACTION.CANCEL, 0, [{ id: 0, nx: 1, ny: 0 }]);
+            touchSlotById.clear();
+            openHudPanel();
+        }, 2000);
+    }
+
+    function checkHudLongPressMove(clientX, clientY) {
+        if (!hudLongPressTimer) return;
+        const dx = clientX - hudLongPressStartX;
+        const dy = clientY - hudLongPressStartY;
+        if (dx * dx + dy * dy > 24 * 24) {
+            cancelHudLongPress();
+        }
+    }
+
     function setupTouchAndMouseInput() {
         touchLayer.addEventListener(
             "touchstart",
             (ev) => {
                 ev.preventDefault();
+                if (!hudEl.classList.contains("is-collapsed")) {
+                    closeHudPanel();
+                    return;
+                }
                 const activeRect = getActiveVideoRect();
                 const changed = ev.changedTouches[0];
+                if (changed) {
+                    maybeStartHudLongPress(changed.clientX, changed.clientY, ev.touches.length);
+                }
                 const pointers = buildTouchPointers(ev.touches, null, activeRect);
                 const actionIndex = changed
                     ? Math.max(0, pointers.findIndex((p) => p.rawId === changed.identifier))
@@ -1478,6 +2019,11 @@
             "touchmove",
             (ev) => {
                 ev.preventDefault();
+                if (ev.touches.length !== 1) {
+                    cancelHudLongPress();
+                } else {
+                    checkHudLongPressMove(ev.touches[0].clientX, ev.touches[0].clientY);
+                }
                 const activeRect = getActiveVideoRect();
                 const pointers = buildTouchPointers(ev.touches, null, activeRect);
                 sendBinaryTouch(TOUCH_ACTION.MOVE, 0, pointers);
@@ -1487,6 +2033,7 @@
 
         const handleTouchEndOrCancel = (actionCode) => (ev) => {
             ev.preventDefault();
+            cancelHudLongPress();
             const activeRect = getActiveVideoRect();
             const changed = ev.changedTouches[0] || null;
             const pointers = buildTouchPointers(ev.touches, changed, activeRect);
@@ -1503,6 +2050,11 @@
         // Mouse fallback for desktop PC testing over Hotspot
         touchLayer.addEventListener("mousedown", (ev) => {
             if (ev.button !== 0) return;
+            if (!hudEl.classList.contains("is-collapsed")) {
+                closeHudPanel();
+                return;
+            }
+            maybeStartHudLongPress(ev.clientX, ev.clientY, 1);
             isMouseDragging = true;
             const activeRect = getActiveVideoRect();
             const { nx, ny } = normalizeClientCoords(ev.clientX, ev.clientY, activeRect);
@@ -1511,12 +2063,14 @@
 
         window.addEventListener("mousemove", (ev) => {
             if (!isMouseDragging) return;
+            checkHudLongPressMove(ev.clientX, ev.clientY);
             const activeRect = getActiveVideoRect();
             const { nx, ny } = normalizeClientCoords(ev.clientX, ev.clientY, activeRect);
             sendBinaryTouch(TOUCH_ACTION.MOVE, 0, [{ id: 0, nx, ny }]);
         });
 
         window.addEventListener("mouseup", (ev) => {
+            cancelHudLongPress();
             if (!isMouseDragging) return;
             isMouseDragging = false;
             const activeRect = getActiveVideoRect();
@@ -1606,6 +2160,31 @@
         });
     }
 
+    function isHudHashEnabled() {
+        const h = (location.hash || "").toLowerCase();
+        return h === "#hud" || pageParams.get("hud") === "1";
+    }
+
+    function syncHudVisibilityMode() {
+        const showToggle = isHudHashEnabled();
+        if (hudToggleBtn) hudToggleBtn.classList.toggle("hidden", !showToggle);
+        if (hudEl) hudEl.classList.toggle("is-stealth-top", !showToggle);
+    }
+
+    function openHudPanel() {
+        if (!hudEl) return;
+        hudEl.classList.remove("is-collapsed");
+        if (hudToggleBtn) hudToggleBtn.setAttribute("aria-expanded", "true");
+        scheduleHudAutoCollapse();
+    }
+
+    function closeHudPanel() {
+        if (!hudEl) return;
+        hudEl.classList.add("is-collapsed");
+        if (hudToggleBtn) hudToggleBtn.setAttribute("aria-expanded", "false");
+        clearHudAutoCollapse();
+    }
+
     function clearHudAutoCollapse() {
         if (hudAutoCollapseTimer) {
             clearTimeout(hudAutoCollapseTimer);
@@ -1619,22 +2198,34 @@
         hudAutoCollapseTimer = setTimeout(() => {
             hudAutoCollapseTimer = null;
             if (!hudEl.classList.contains("is-collapsed")) {
-                hudEl.classList.add("is-collapsed");
-                hudToggleBtn.setAttribute("aria-expanded", "false");
+                closeHudPanel();
             }
         }, 10_000);
     }
 
     function setupHudControls() {
-        hudToggleBtn.addEventListener("click", () => {
-            const collapsed = hudEl.classList.toggle("is-collapsed");
-            hudToggleBtn.setAttribute("aria-expanded", String(!collapsed));
-            if (collapsed) {
-                clearHudAutoCollapse();
-            } else {
-                scheduleHudAutoCollapse();
+        syncHudVisibilityMode();
+        if (isHudHashEnabled()) {
+            openHudPanel();
+        }
+        window.addEventListener("hashchange", () => {
+            syncHudVisibilityMode();
+            if (isHudHashEnabled()) {
+                openHudPanel();
             }
         });
+
+        hudToggleBtn.addEventListener("click", () => {
+            if (hudEl.classList.contains("is-collapsed")) {
+                openHudPanel();
+            } else {
+                closeHudPanel();
+            }
+        });
+
+        if (hudCloseBtn) {
+            hudCloseBtn.addEventListener("click", () => closeHudPanel());
+        }
 
         hudEl.addEventListener("pointerdown", scheduleHudAutoCollapse, { passive: true });
         hudEl.addEventListener("click", scheduleHudAutoCollapse);
@@ -1683,6 +2274,9 @@
         btnKeyframe.addEventListener("click", () => {
             if (activeEngineMode === "webcodecs") {
                 resetWebCodecsDecoder();
+            } else if (activeEngineMode === "wasm") {
+                wasmHasReceivedKeyframe = false;
+                setWaitingForKeyframe(true);
             } else {
                 mseHasReceivedKeyframe = false;
             }
@@ -1753,9 +2347,14 @@
 
         btnSwitchEngine.addEventListener("click", () => {
             if (activeEngineMode === "webcodecs") {
-                switchToMseFallback("Cambiando a JMuxer MSE...");
-            } else {
+                switchToWasm("Cambiando a WASM Canvas...", true);
+            } else if (activeEngineMode === "wasm") {
+                switchToMseFallback("Cambiando a JMuxer MSE...", true);
+            } else if ("VideoDecoder" in window) {
                 switchToWebCodecs();
+            } else {
+                wasmInitFailed = false;
+                switchToWasm("Cambiando a WASM Canvas...", true);
             }
         });
 
@@ -1804,7 +2403,11 @@
     function scheduleRoomPoll(delayMs = 4000) {
         clearRoomPollTimer();
         if (!hasRelaySessionEndpoint || isPairingModalOpen || pairedRooms.length === 0) return;
-        const hasVideoFlowing = activeEngineMode === "webcodecs" ? hasRenderedCanvasFrame : mseHasReceivedKeyframe;
+        const hasVideoFlowing = activeEngineMode === "webcodecs"
+            ? hasRenderedCanvasFrame
+            : activeEngineMode === "wasm"
+              ? hasRenderedWasmFrame
+              : mseHasReceivedKeyframe;
         if (activePhoneOnline && hasVideoFlowing) return;
         roomPollTimer = setTimeout(async () => {
             roomPollTimer = null;
@@ -1813,7 +2416,11 @@
                 scheduleRoomPoll(delayMs);
                 return;
             }
-            const videoFlowingNow = activeEngineMode === "webcodecs" ? hasRenderedCanvasFrame : mseHasReceivedKeyframe;
+            const videoFlowingNow = activeEngineMode === "webcodecs"
+                ? hasRenderedCanvasFrame
+                : activeEngineMode === "wasm"
+                  ? hasRenderedWasmFrame
+                  : mseHasReceivedKeyframe;
             if (activePhoneOnline && videoFlowingNow) return;
             try {
                 const roomSuffix = activeRoomId ? `?room=${encodeURIComponent(activeRoomId)}` : "";
@@ -1861,7 +2468,7 @@
             statQueueEl.textContent = `${qSize} / ${droppedFramesTotal}`;
             if (
                 isAuthorizedToConnect &&
-                activeEngineMode === "webcodecs" &&
+                (activeEngineMode === "webcodecs" || activeEngineMode === "wasm") &&
                 waitingForKeyframe &&
                 waitingForKeyframeSinceMs > 0 &&
                 Date.now() - waitingForKeyframeSinceMs >= 2000 &&
@@ -1906,6 +2513,9 @@
         try { if (prevInput) prevInput.close(); } catch (_) {}
         touchSlotById.clear();
         resetWebCodecsDecoder();
+        wasmHasReceivedKeyframe = false;
+        hasRenderedWasmFrame = false;
+        wasmPendingQueue = [];
         mseHasReceivedKeyframe = false;
     }
 
@@ -2155,6 +2765,16 @@
         if (mseVideo) {
             mseVideo.addEventListener("loadedmetadata", layoutMseVideo);
             mseVideo.addEventListener("resize", layoutMseVideo);
+            mseVideo.addEventListener("loadeddata", () => {
+                if (activeEngineMode === "mse" && mseVideo.videoWidth > 0) {
+                    hideBanner();
+                }
+            });
+            mseVideo.addEventListener("playing", () => {
+                if (activeEngineMode === "mse" && mseVideo.videoWidth > 0) {
+                    hideBanner();
+                }
+            });
         }
         setupHudControls();
         setupPairingControls();
@@ -2163,7 +2783,9 @@
         setupThemeSync();
         setupTouchAndMouseInput();
         startStatsLoop();
-        if (activeEngineMode === "mse") {
+        if (activeEngineMode === "wasm") {
+            switchToWasm("Inicializando decodificador WASM...", true);
+        } else if (activeEngineMode === "mse") {
             switchToMseFallback("Inicializando reproductor MSE...", true);
         }
         document.addEventListener("visibilitychange", () => {
@@ -2177,6 +2799,9 @@
             connectAudioSocket();
             connectInputSocket();
             if (activeEngineMode === "webcodecs") {
+                setWaitingForKeyframe(true);
+            } else if (activeEngineMode === "wasm") {
+                wasmHasReceivedKeyframe = false;
                 setWaitingForKeyframe(true);
             } else {
                 mseHasReceivedKeyframe = false;
@@ -2198,6 +2823,14 @@
             try { if (wsAudio) wsAudio.close(); } catch (_) {}
             try { if (wsInput) wsInput.close(); } catch (_) {}
             resetWebCodecsDecoder();
+            if (wasmDecoder) {
+                try { wasmDecoder.delete(); } catch (_) {}
+                wasmDecoder = null;
+            }
+            if (wasmRenderer && typeof wasmRenderer.dispose === "function") {
+                wasmRenderer.dispose();
+                wasmRenderer = null;
+            }
         });
         await checkRelaySessionAndBoot();
         if (wantsPairPromptOnBoot && pairedRooms.length > 0 && !isPairingModalOpen) {

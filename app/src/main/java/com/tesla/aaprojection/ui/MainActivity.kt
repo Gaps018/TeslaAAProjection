@@ -144,6 +144,7 @@ import com.tesla.aaprojection.ui.components.ModeDropdownPill
 import com.tesla.aaprojection.ui.components.PermissionsStripCard
 import com.tesla.aaprojection.ui.components.QuickActionTile
 import com.tesla.aaprojection.ui.components.TeslaBottomBar
+import com.tesla.aaprojection.ui.components.TeslaCockpitBackground
 import com.tesla.aaprojection.ui.components.TeslaCompactChip
 import com.tesla.aaprojection.ui.components.TeslaGroupedCard
 import com.tesla.aaprojection.ui.components.TeslaSectionHeader
@@ -277,6 +278,8 @@ fun ProjectionDashboardScreen(
                 "Otra VPN activa · Desconéctala" to TeslaSemanticColors.crimson
             isVpnPermMissing ->
                 "VPN local pendiente" to TeslaSemanticColors.warning
+            state.isRunning && !state.isHotspotActive ->
+                "Enciende el Hotspot para conectar el Tesla" to TeslaSemanticColors.warning
             state.isRunning && state.isVpnActive ->
                 "VPN local activa · 0 MB datos" to TeslaSemanticColors.signalGreen
             else ->
@@ -397,6 +400,14 @@ fun ProjectionDashboardScreen(
         uiScope.launch { snackbarHostState.showSnackbar("Copiado: $url") }
     }
 
+    val onOpenPreview: (String) -> Unit = { url ->
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            uiScope.launch { snackbarHostState.showSnackbar("No se pudo abrir el navegador") }
+        }
+    }
+
     val onOpenHotspotSettings: () -> Unit = {
         val opened = runCatching {
             context.startActivity(Intent("android.settings.TETHER_SETTINGS"))
@@ -451,6 +462,7 @@ fun ProjectionDashboardScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshAccessibilityStatus()
+                viewModel.refreshHotspotStatus()
                 hasBtConnectPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
                     ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
                     PackageManager.PERMISSION_GRANTED
@@ -459,6 +471,14 @@ fun ProjectionDashboardScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != DashboardTab.HOME) return@LaunchedEffect
+        while (true) {
+            viewModel.refreshHotspotStatus()
+            delay(4_000L)
+        }
     }
 
     val onOpenVpnSettings: () -> Unit = {
@@ -515,6 +535,12 @@ fun ProjectionDashboardScreen(
 
     val onSelectDirectMode: () -> Unit = {
         viewModel.selectConnectionMode(ConnectionMode.LEGACY_VPN_TUNNEL)
+        if (state.targetFps >= 60) {
+            viewModel.selectTargetFps(30)
+            uiScope.launch {
+                snackbarHostState.showSnackbar("Modo Directo · 30 FPS (óptimo WASM)")
+            }
+        }
         permissionRefreshKey++
         if (state.isRunning) {
             val prepIntent = runCatching { VpnService.prepare(context) }.getOrNull()
@@ -527,6 +553,9 @@ fun ProjectionDashboardScreen(
 
     val onSelectHubMode: () -> Unit = {
         viewModel.selectConnectionMode(ConnectionMode.HYBRID_LOCAL_FIRST)
+        if (state.targetFps <= 30) {
+            viewModel.selectTargetFps(60)
+        }
         permissionRefreshKey++
     }
 
@@ -556,16 +585,21 @@ fun ProjectionDashboardScreen(
         }
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = TeslaSemanticColors.canvas,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = TeslaSemanticColors.canvas,
-                    scrolledContainerColor = TeslaSemanticColors.navBar
-                ),
+    Box(modifier = Modifier.fillMaxSize()) {
+        TeslaCockpitBackground(
+            isRunning = state.isRunning,
+            isConnectedToCar = isConnectedToCar
+        )
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = TeslaSemanticColors.navBar.copy(alpha = 0.88f)
+                    ),
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -644,6 +678,7 @@ fun ProjectionDashboardScreen(
                         onStart = onStartClicked,
                         onStop = viewModel::stopProjection,
                         onCopyUrl = onCopyUrl,
+                        onOpenPreview = onOpenPreview,
                         onOpenHotspotSettings = onOpenHotspotSettings,
                         onOpenAndroidAutoSettings = onOpenAndroidAutoSettings,
                         onOpenPairWindow = {
@@ -672,7 +707,6 @@ fun ProjectionDashboardScreen(
                         permissionItems = permissionItems,
                         hasBtConnectPermission = hasBtConnectPermission,
                         onPermissionAction = onPermissionAction,
-                        onVirtualIpChanged = viewModel::updateVirtualTunnelIp,
                         onCopyUrl = onCopyUrl,
                         onTestHubConnection = viewModel::testHubConnection,
                         onToggleLocalMethod = viewModel::setLocalMethodEnabled,
@@ -751,6 +785,7 @@ fun ProjectionDashboardScreen(
             }
         }
     }
+    }
 }
 
 private data class LocalMethodReadiness(
@@ -800,6 +835,7 @@ private fun HomeTabContent(
     onStart: () -> Unit,
     onStop: () -> Unit,
     onCopyUrl: (String) -> Unit,
+    onOpenPreview: (String) -> Unit,
     onOpenHotspotSettings: () -> Unit,
     onOpenAndroidAutoSettings: () -> Unit,
     onOpenPairWindow: () -> Unit,
@@ -942,6 +978,8 @@ private fun HomeTabContent(
 
         Spacer(modifier = Modifier.height(2.dp))
 
+        val showPreview = state.isRunning && primaryUrl.isNotBlank() &&
+            (state.isDirectVpnMode || state.isHubConfigured)
         CockpitUrlDock(
             url = if (!state.isDirectVpnMode && !state.isHubConfigured) "" else primaryUrl,
             statusText = primarySubtitle,
@@ -950,7 +988,9 @@ private fun HomeTabContent(
             onCopyUrl = onCopyUrl,
             onOpenPairWindow = onOpenPairWindow,
             quickActionLabel = quickActionLabel,
-            onQuickAction = quickActionCallback
+            onQuickAction = quickActionCallback,
+            previewLabel = if (showPreview) "Vista previa" else null,
+            onOpenPreview = if (showPreview) ({ onOpenPreview(primaryUrl) }) else null
         )
 
         Row(
@@ -959,11 +999,22 @@ private fun HomeTabContent(
         ) {
             val hotspotAuto = state.isAccessibilityServiceEnabled && state.autoManageHotspot
             val aaAuto = state.isAccessibilityServiceEnabled && state.autoManageAaHeadUnit
+            val hotspotLabel = when {
+                state.isHotspotActive -> "Activo"
+                hotspotAuto -> "Auto · Off"
+                else -> "Apagado"
+            }
+            val hotspotAccent = if (state.isHotspotActive) {
+                TeslaSemanticColors.signalGreen
+            } else {
+                TeslaSemanticColors.warning
+            }
             QuickActionTile(
                 icon = Icons.Default.WifiTethering,
                 title = "Hotspot",
-                value = if (hotspotAuto) "Auto" else "Manual",
-                isActive = hotspotAuto,
+                value = hotspotLabel,
+                isActive = true,
+                accentColor = hotspotAccent,
                 onClick = onOpenHotspotSettings,
                 modifier = Modifier.weight(1f)
             )
@@ -1143,7 +1194,6 @@ private fun SettingsTabContent(
     permissionItems: List<PermissionCheckItem>,
     hasBtConnectPermission: Boolean,
     onPermissionAction: (PermissionAction) -> Unit,
-    onVirtualIpChanged: (String) -> Unit,
     onCopyUrl: (String) -> Unit,
     onTestHubConnection: suspend (String) -> Result<String>,
     onToggleLocalMethod: (Boolean) -> Unit,
@@ -1200,7 +1250,6 @@ private fun SettingsTabContent(
             DirectVpnModeCard(
                 state = state,
                 directVpnUrl = directVpnUrl,
-                onVirtualIpChanged = onVirtualIpChanged,
                 onToggleLocalOnly = onToggleLocalOnly,
                 onCopyUrl = onCopyUrl
             )
@@ -1315,14 +1364,9 @@ private fun SettingsTabContent(
 private fun DirectVpnModeCard(
     state: ProjectionState,
     directVpnUrl: String,
-    onVirtualIpChanged: (String) -> Unit,
     onToggleLocalOnly: (Boolean) -> Unit,
     onCopyUrl: (String) -> Unit
 ) {
-    val presets = remember {
-        TeslaDnsVpnService.VIRTUAL_IP_PRESETS.take(2).map { it.ip to it.ip }
-    }
-
     TeslaGroupedCard {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -1364,19 +1408,6 @@ private fun DirectVpnModeCard(
                     contentDescription = "Copiar URL",
                     tint = TeslaSemanticColors.textSecondary,
                     modifier = Modifier.size(18.dp)
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "IP virtual local",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TeslaSemanticColors.textSecondary
-                )
-                TeslaSegmentedSelector(
-                    options = presets,
-                    selected = state.virtualTunnelIp,
-                    onSelect = onVirtualIpChanged
                 )
             }
 
@@ -1688,6 +1719,13 @@ private fun DisplayAndAudioCard(
                     selected = state.targetFps,
                     onSelect = onSelectFps
                 )
+                if (state.isDirectVpnMode && state.targetFps >= 60) {
+                    Text(
+                        text = "30 FPS recomendado en Modo Directo (WASM)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TeslaSemanticColors.warning
+                    )
+                }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

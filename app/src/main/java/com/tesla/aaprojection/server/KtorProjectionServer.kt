@@ -290,6 +290,12 @@ class KtorProjectionServer(
             get("/jmuxer.min.js") {
                 serveWebAsset(call, "web/jmuxer.min.js", ContentType.Application.JavaScript)
             }
+            get("/h264bsd.mjs") {
+                serveWebAsset(call, "web/h264bsd.mjs", ContentType.Application.JavaScript)
+            }
+            get("/h264bsd.wasm") {
+                serveWebAsset(call, "web/h264bsd.wasm", ContentType("application", "wasm"))
+            }
             get("/api/health") {
                 call.respondText("ok", ContentType.Text.Plain, HttpStatusCode.OK)
             }

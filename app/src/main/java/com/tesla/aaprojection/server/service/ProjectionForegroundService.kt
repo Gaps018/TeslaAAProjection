@@ -175,7 +175,8 @@ class ProjectionForegroundService : Service() {
                 val state = app.container.projectionState.value
                 if (state.isRunning) {
                     val endpoints = NetworkAddressResolver.resolveEndpoints(state.serverPort)
-                    app.container.updateState { it.copy(endpoints = endpoints) }
+                    val hotspotActive = NetworkAddressResolver.isWifiHotspotInterfaceActive()
+                    app.container.updateState { it.copy(endpoints = endpoints, isHotspotActive = hotspotActive) }
                     scheduleDdnsSyncIfNeeded(endpoints, force = true)
                 }
                 return START_STICKY
@@ -327,11 +328,13 @@ class ProjectionForegroundService : Service() {
                 server.start()
 
                 val endpoints = NetworkAddressResolver.resolveEndpoints(currentState.serverPort)
+                val hotspotActive = NetworkAddressResolver.isWifiHotspotInterfaceActive()
                 container.updateState {
                     it.copy(
                         isRunning = true,
                         isStarting = false,
                         endpoints = endpoints,
+                        isHotspotActive = hotspotActive,
                         streamConfig = container.streamHub.streamConfig.value,
                         statusMessage = "Servidor activo (HTTP :${currentState.serverPort} / HTTPS :${currentState.httpsPort})"
                     )
@@ -939,7 +942,8 @@ class ProjectionForegroundService : Service() {
         val app = application as? TeslaProjectionApp ?: return
         val state = app.container.projectionState.value
         val endpoints = NetworkAddressResolver.resolveEndpoints(state.serverPort)
-        app.container.updateState { it.copy(endpoints = endpoints) }
+        val hotspotActive = NetworkAddressResolver.isWifiHotspotInterfaceActive()
+        app.container.updateState { it.copy(endpoints = endpoints, isHotspotActive = hotspotActive) }
         if (state.isRunning &&
             (state.connectionMode == ConnectionMode.CLOUDFLARE_DDNS_LOCAL ||
                 state.connectionMode == ConnectionMode.HYBRID_LOCAL_FIRST) &&

@@ -503,10 +503,16 @@ class ProjectionViewModel(application: Application) : AndroidViewModel(applicati
         TeslaDnsVpnService.stop(app.applicationContext)
     }
 
+    fun refreshHotspotStatus() {
+        val active = NetworkAddressResolver.isWifiHotspotInterfaceActive()
+        app.container.updateState { it.copy(isHotspotActive = active) }
+    }
+
     fun refreshEndpoints() {
         val port = uiState.value.serverPort
         val endpoints = NetworkAddressResolver.resolveEndpoints(port)
-        app.container.updateState { it.copy(endpoints = endpoints) }
+        val hotspotActive = NetworkAddressResolver.isWifiHotspotInterfaceActive()
+        app.container.updateState { it.copy(endpoints = endpoints, isHotspotActive = hotspotActive) }
         if (uiState.value.isRunning) {
             val intent = Intent(app.applicationContext, ProjectionForegroundService::class.java).apply {
                 action = ProjectionForegroundService.ACTION_REFRESH_NETWORK

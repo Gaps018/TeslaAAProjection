@@ -15,6 +15,10 @@ THIRD-PARTY SOFTWARE ATTRIBUTIONS
 This repository builds upon and bundles or links against the following
 open-source libraries:
 
+- @yume-chan/h264bsd 1.1.1 (app/src/main/assets/web/h264bsd.mjs, h264bsd.wasm)
+  License: Apache License 2.0 (Android Open Source Project & Simon Chan / yume-chan)
+  Usage: WebAssembly H.264 decoder for direct HTTP browser playback on <canvas>.
+
 - jMuxer (app/src/main/assets/web/jmuxer.min.js)
   License: MIT License
   Usage: MSE / fMP4 fallback decoder for H.264 video playback in the browser.

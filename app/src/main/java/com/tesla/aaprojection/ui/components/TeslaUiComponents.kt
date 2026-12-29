@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
@@ -99,6 +100,105 @@ import com.tesla.aaprojection.automation.PermissionAction
 import com.tesla.aaprojection.automation.PermissionCheckItem
 import com.tesla.aaprojection.automation.PermissionSeverity
 import com.tesla.aaprojection.ui.theme.TeslaSemanticColors
+
+/**
+ * Reactive OLED cockpit background with subtle ambient horizon halo and precision instrument arcs.
+ * Zero bitmap assets — adapts seamlessly to every resolution and orientation.
+ */
+@Composable
+fun TeslaCockpitBackground(
+    isRunning: Boolean,
+    isConnectedToCar: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val haloColor by animateColorAsState(
+        targetValue = when {
+            isConnectedToCar -> TeslaSemanticColors.signalGreen
+            isRunning -> Color(0xFF4F7CFF)
+            else -> TeslaSemanticColors.accentCobalt
+        },
+        animationSpec = tween(durationMillis = 600),
+        label = "CockpitHaloColor"
+    )
+    val haloAlpha by animateFloatAsState(
+        targetValue = when {
+            isConnectedToCar -> 0.21f
+            isRunning -> 0.23f
+            else -> 0.16f
+        },
+        animationSpec = tween(durationMillis = 600),
+        label = "CockpitHaloAlpha"
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(TeslaSemanticColors.canvas)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+
+            // Top atmospheric ambient light reflecting state (Cobalt -> Bright Cobalt -> Emerald)
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        haloColor.copy(alpha = haloAlpha),
+                        haloColor.copy(alpha = haloAlpha * 0.35f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.5f, h * 0.14f),
+                    radius = maxOf(w, h) * 0.62f
+                )
+            )
+
+            // Subtle lower ground depth glow
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        TeslaSemanticColors.accentCobalt.copy(alpha = 0.06f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.5f, h * 0.96f),
+                    radius = w * 0.85f
+                )
+            )
+
+            // Two concentric automotive horizon arcs
+            val outerR = w * 0.92f
+            val innerR = w * 0.68f
+            val arcCenterY = h * 0.44f
+            drawCircle(
+                color = haloColor.copy(alpha = 0.06f),
+                radius = outerR,
+                center = Offset(w * 0.5f, arcCenterY + outerR * 0.62f),
+                style = Stroke(width = 1.dp.toPx())
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.04f),
+                radius = innerR,
+                center = Offset(w * 0.5f, arcCenterY + innerR * 0.62f),
+                style = Stroke(width = 1.dp.toPx())
+            )
+
+            // Subtle top-center instrument horizon ticks
+            val tickCenterY = h * 0.095f
+            val tickSpacing = 22.dp.toPx()
+            for (i in -4..4) {
+                val tx = w * 0.5f + i * tickSpacing
+                val fade = 1f - kotlin.math.abs(i) / 5f
+                val tickH = if (i == 0) 10.dp.toPx() else 5.dp.toPx()
+                drawLine(
+                    color = haloColor.copy(alpha = 0.10f * fade),
+                    start = Offset(tx, tickCenterY),
+                    end = Offset(tx, tickCenterY + tickH),
+                    strokeWidth = 1.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+    }
+}
 
 /**
  * Compact top-bar pill that shows the active connection mode and opens a dropdown to switch modes.
@@ -514,6 +614,8 @@ fun CockpitUrlDock(
     onOpenPairWindow: () -> Unit,
     quickActionLabel: String? = null,
     onQuickAction: (() -> Unit)? = null,
+    previewLabel: String? = null,
+    onOpenPreview: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     TeslaGroupedCard(modifier = modifier) {
@@ -587,12 +689,34 @@ fun CockpitUrlDock(
                 )
             }
 
-            if (canPairCar || (quickActionLabel != null && onQuickAction != null)) {
+            if (canPairCar || (previewLabel != null && onOpenPreview != null) || (quickActionLabel != null && onQuickAction != null)) {
                 FlowRow(
                     modifier = Modifier.padding(top = 8.dp, end = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (previewLabel != null && onOpenPreview != null) {
+                        OutlinedButton(
+                            onClick = onOpenPreview,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, TeslaSemanticColors.strongBorder),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.OpenInBrowser,
+                                contentDescription = null,
+                                tint = TeslaSemanticColors.accentCobaltLight,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = previewLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TeslaSemanticColors.textPrimary
+                            )
+                        }
+                    }
                     if (canPairCar) {
                         OutlinedButton(
                             onClick = onOpenPairWindow,
@@ -646,7 +770,8 @@ fun QuickActionTile(
     value: String,
     isActive: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    accentColor: Color = TeslaSemanticColors.accentCobaltLight
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -660,7 +785,7 @@ fun QuickActionTile(
         onClick = onClick,
         interactionSource = interactionSource,
         shape = RoundedCornerShape(16.dp),
-        color = TeslaSemanticColors.surfaceCard,
+        color = TeslaSemanticColors.surfaceCardFrosted,
         border = BorderStroke(1.dp, TeslaSemanticColors.hairlineBorder),
         modifier = modifier
             .defaultMinSize(minHeight = 68.dp)
@@ -678,15 +803,15 @@ fun QuickActionTile(
                     .size(34.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(
-                        if (isActive) TeslaSemanticColors.accentCobaltContainer
-                        else TeslaSemanticColors.surfaceElevated
+                        if (isActive) accentColor.copy(alpha = 0.16f)
+                        else TeslaSemanticColors.surfaceElevatedFrosted
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (isActive) TeslaSemanticColors.accentCobaltLight else TeslaSemanticColors.textSecondary,
+                    tint = if (isActive) accentColor else TeslaSemanticColors.textSecondary,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -704,7 +829,7 @@ fun QuickActionTile(
                 Text(
                     text = value,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isActive) TeslaSemanticColors.accentCobaltLight else TeslaSemanticColors.textMuted,
+                    color = if (isActive) accentColor else TeslaSemanticColors.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -743,7 +868,7 @@ fun TeslaGroupedCard(
             .fillMaxWidth()
             .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f)),
         shape = RoundedCornerShape(18.dp),
-        color = TeslaSemanticColors.surfaceCard,
+        color = TeslaSemanticColors.surfaceCardFrosted,
         border = BorderStroke(1.dp, borderColor)
     ) {
         Column(content = content)

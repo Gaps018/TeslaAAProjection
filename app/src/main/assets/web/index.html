@@ -9,6 +9,7 @@
 <body>
     <main id="stage" class="stage">
         <canvas id="video-canvas" aria-label="Android Auto Video Surface"></canvas>
+        <canvas id="wasm-canvas" class="hidden" aria-label="Android Auto WASM Video Surface"></canvas>
         <video id="mse-video" class="hidden" autoplay muted playsinline></video>
         <audio id="media-session-anchor" class="hidden" playsinline loop></audio>
 
@@ -69,19 +70,20 @@
             </div>
         </section>
 
-        <!-- Toggle button for HUD -->
-        <button id="hud-toggle" class="hud-toggle" type="button" aria-expanded="false" aria-controls="hud">
+        <!-- Toggle button for HUD (hidden by default; reveal with #hud or 2s top-right long-press) -->
+        <button id="hud-toggle" class="hud-toggle hidden" type="button" aria-expanded="false" aria-controls="hud">
             <span id="hud-toggle-dot" class="hud-dot" aria-hidden="true"></span>
             <span id="hud-toggle-transport">Conectando</span> · HUD
         </button>
 
         <!-- Collapsible Telemetry & Diagnostic HUD -->
-        <aside id="hud" class="hud is-collapsed" aria-label="Telemetría y controles">
+        <aside id="hud" class="hud is-collapsed is-stealth-top" aria-label="Telemetría y controles">
             <header class="hud-header">
                 <span class="hud-title">Tesla AA</span>
                 <div class="hud-badges">
                     <span id="badge-transport" class="badge badge-transport">—</span>
                     <span id="badge-engine" class="badge">WebCodecs</span>
+                    <button id="hud-close" class="hud-close" type="button" aria-label="Cerrar HUD">✕</button>
                 </div>
             </header>
 

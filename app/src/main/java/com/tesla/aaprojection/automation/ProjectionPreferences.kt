@@ -204,7 +204,11 @@ object ProjectionPreferences {
         val storedVirtualIp = p.getString(KEY_VIRTUAL_TUNNEL_IP, ProjectionState.DEFAULT_VIRTUAL_TUNNEL_IP)
             ?.trim()
             .orEmpty()
-        val virtualIp = if (storedVirtualIp.isBlank() || storedVirtualIp == "198.18.0.1") {
+        val virtualIp = if (storedVirtualIp.isBlank() ||
+            storedVirtualIp == "198.18.0.1" ||
+            storedVirtualIp == "169.254.88.1" ||
+            storedVirtualIp == "169.254.77.1"
+        ) {
             p.edit().putString(KEY_VIRTUAL_TUNNEL_IP, ProjectionState.DEFAULT_VIRTUAL_TUNNEL_IP).apply()
             ProjectionState.DEFAULT_VIRTUAL_TUNNEL_IP
         } else {
@@ -220,7 +224,12 @@ object ProjectionPreferences {
             ?.let { runCatching { VideoResolutionPreset.valueOf(it) }.getOrNull() }
             ?: VideoResolutionPreset.HD_720P
 
-        val targetFps = p.getInt(KEY_TARGET_FPS, 60).let { if (it == 30) 30 else 60 }
+        val defaultFpsForMode = if (resolutionConfig.connectionMode == ConnectionMode.LEGACY_VPN_TUNNEL) 30 else 60
+        val targetFps = if (p.contains(KEY_TARGET_FPS)) {
+            p.getInt(KEY_TARGET_FPS, defaultFpsForMode).let { if (it == 30) 30 else 60 }
+        } else {
+            defaultFpsForMode
+        }
         val displayDpi = p.getInt(KEY_DISPLAY_DPI, VideoStreamConfig.DEFAULT_DPI).coerceIn(100, 320)
 
         var roomId = p.getString(KEY_RELAY_ROOM_ID, "").orEmpty().trim()
