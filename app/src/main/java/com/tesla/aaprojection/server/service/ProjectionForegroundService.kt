@@ -987,9 +987,8 @@ class ProjectionForegroundService : Service() {
             }
 
             ConnectionMode.LEGACY_VPN_TUNNEL -> {
-                val reachableUrl = endpoints.firstOrNull { it.isTeslaReachable }?.url
-                    ?: "https://$domain:${state.httpsPort}"
-                "Activo • $reachableUrl"
+                val vip = state.virtualTunnelIp.trim().ifBlank { ProjectionState.DEFAULT_VIRTUAL_TUNNEL_IP }
+                "Local Directo (0 MB) • http://$vip:${state.serverPort}"
             }
         }
     }
@@ -1086,6 +1085,9 @@ class ProjectionForegroundService : Service() {
         releaseLowLatencyLocks()
 
         val app = application as? TeslaProjectionApp
+        if (app?.container?.projectionState?.value?.isVpnActive == true) {
+            runCatching { TeslaDnsVpnService.stop(applicationContext) }
+        }
         app?.container?.updateState {
             it.copy(
                 isRunning = false,

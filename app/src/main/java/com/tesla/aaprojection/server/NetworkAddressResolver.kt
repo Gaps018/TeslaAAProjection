@@ -34,9 +34,11 @@ object NetworkAddressResolver {
             if (ignoredInterfacePrefixes.any { name.startsWith(it, ignoreCase = true) }) continue
             val addresses = iface.inetAddresses?.toList().orEmpty()
             for (addr in addresses) {
-                if (addr !is Inet4Address || addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
+                if (addr !is Inet4Address || addr.isLoopbackAddress) continue
+                val isTun = name.startsWith("tun", ignoreCase = true)
+                if (addr.isLinkLocalAddress && !isTun) continue
                 val hostIp = addr.hostAddress ?: continue
-                if (name.startsWith("tun", ignoreCase = true) && isRfc1918Private(hostIp)) {
+                if (isTun && isRfc1918Private(hostIp)) {
                     continue
                 }
 
@@ -59,18 +61,24 @@ object NetworkAddressResolver {
         return sortEndpoints(discovered, isAndroidVpnIngressFiltered())
     }
 
+    fun isLinkLocalIpv4(ip: String): Boolean {
+        val o = parseIpv4Octets(ip) ?: return false
+        return o[0] == 169 && o[1] == 254
+    }
+
     fun sortEndpoints(
         endpoints: List<NetworkEndpoint>,
         vpnIngressFiltered: Boolean = isAndroidVpnIngressFiltered()
     ): List<NetworkEndpoint> {
-        fun categoryRank(category: EndpointCategory): Int = if (vpnIngressFiltered) {
-            when (category) {
-                EndpointCategory.CARRIER_PUBLIC -> 0
-                EndpointCategory.PRIVATE_LAN -> 1
-                EndpointCategory.VIRTUAL_TUNNEL -> 2
+        fun categoryRank(ep: NetworkEndpoint): Int = if (vpnIngressFiltered) {
+            when {
+                ep.category == EndpointCategory.VIRTUAL_TUNNEL && isLinkLocalIpv4(ep.ipAddress) -> 0
+                ep.category == EndpointCategory.CARRIER_PUBLIC -> 0
+                ep.category == EndpointCategory.PRIVATE_LAN -> 1
+                else -> 2
             }
         } else {
-            when (category) {
+            when (ep.category) {
                 EndpointCategory.VIRTUAL_TUNNEL -> 0
                 EndpointCategory.CARRIER_PUBLIC -> 1
                 EndpointCategory.PRIVATE_LAN -> 2
@@ -78,7 +86,8 @@ object NetworkAddressResolver {
         }
 
         return endpoints.sortedWith(
-            compareBy<NetworkEndpoint> { categoryRank(it.category) }
+            compareBy<NetworkEndpoint> { categoryRank(it) }
+                .thenByDescending { it.category == EndpointCategory.VIRTUAL_TUNNEL && isLinkLocalIpv4(it.ipAddress) }
                 .thenByDescending { isCellularInterface(it.interfaceName) }
                 .thenByDescending { it.isHotspotLikely }
                 .thenBy { it.interfaceName }

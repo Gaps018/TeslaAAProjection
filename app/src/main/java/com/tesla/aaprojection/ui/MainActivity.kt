@@ -1,10 +1,12 @@
 package com.tesla.aaprojection.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -161,6 +163,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tesla.aaprojection.BuildConfig
 import com.tesla.aaprojection.R
+import com.tesla.aaprojection.automation.PermissionAction
+import com.tesla.aaprojection.automation.PermissionCheckItem
+import com.tesla.aaprojection.automation.PermissionSeverity
+import com.tesla.aaprojection.automation.PermissionStatusChecker
 import com.tesla.aaprojection.domain.model.ActiveCarTransport
 import com.tesla.aaprojection.domain.model.AudioRoutingMode
 import com.tesla.aaprojection.domain.model.ConnectionMode
@@ -174,6 +180,7 @@ import com.tesla.aaprojection.server.NetworkAddressResolver
 import com.tesla.aaprojection.server.RelayWireCodec
 import com.tesla.aaprojection.ui.theme.TeslaProjectionTheme
 import com.tesla.aaprojection.ui.theme.TeslaSemanticColors
+import com.tesla.aaprojection.vpn.TeslaDnsVpnService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -216,16 +223,36 @@ fun ProjectionDashboardScreen(
 
     val cleanDomain = state.customDomain.trim().ifBlank { ProjectionState.DEFAULT_DOMAIN }
     val localHttpsUrl = "https://$cleanDomain:${state.httpsPort}"
+    val directVirtualIp = state.virtualTunnelIp.trim().ifBlank { ProjectionState.DEFAULT_VIRTUAL_TUNNEL_IP }
+    val directVpnUrl = "http://$directVirtualIp:${state.serverPort}"
     val relayViewerUrl = RelayWireCodec.buildViewerUrl(
         state.relayServerUrl,
         state.relayViewerPin
     ).ifBlank { ProjectionState.DEFAULT_RELAY_URL }
     val primaryUrl = when (state.connectionMode) {
         ConnectionMode.CLOUDFLARE_DDNS_LOCAL -> localHttpsUrl
+        ConnectionMode.LEGACY_VPN_TUNNEL -> directVpnUrl
         ConnectionMode.HYBRID_LOCAL_FIRST,
-        ConnectionMode.REVERSE_RELAY,
-        ConnectionMode.LEGACY_VPN_TUNNEL -> relayViewerUrl
+        ConnectionMode.REVERSE_RELAY -> relayViewerUrl
     }
+
+    var permissionRefreshKey by remember { mutableStateOf(0) }
+    val permissionItems = remember(
+        permissionRefreshKey,
+        state.connectionMode,
+        state.virtualTunnelIp,
+        state.isVpnActive,
+        state.autoStartOnBluetooth,
+        state.autoStopOnBluetoothDisconnect,
+        state.autoManageAaHeadUnit,
+        state.autoManageHotspot,
+        state.microphoneEnabled,
+        state.isAccessibilityServiceEnabled
+    ) {
+        PermissionStatusChecker.inspectPermissions(context, state)
+    }
+    val hasVpnConflict = permissionItems.any { it.id == "vpn_conflict" && !it.isGranted }
+    val isVpnPermMissing = permissionItems.any { it.id == "vpn_local" && !it.isGranted }
 
     val carrierEndpoint = NetworkAddressResolver.findBestCarrierPublicEndpoint(state.endpoints)
     val relayHost = RelayWireCodec.normalizeRelayPhoneUri(state.relayServerUrl)?.host ?: cleanDomain
@@ -274,8 +301,16 @@ fun ProjectionDashboardScreen(
                 (localReadiness.blockerSummary ?: "Activa 4G/5G para Local 0 MB") to TeslaSemanticColors.warning
         }
 
-        ConnectionMode.LEGACY_VPN_TUNNEL ->
-            "Pulsa INICIAR y abre $primaryUrl" to MaterialTheme.colorScheme.onSurfaceVariant
+        ConnectionMode.LEGACY_VPN_TUNNEL -> when {
+            hasVpnConflict ->
+                "Otra VPN está activa • Desconéctala o usa el Modo Hub Docker" to MaterialTheme.colorScheme.error
+            isVpnPermMissing ->
+                "Permiso VPN local pendiente • Actívalo arriba o pulsa INICIAR" to TeslaSemanticColors.warning
+            state.isRunning && state.isVpnActive ->
+                "VPN local activa (0 MB) • Abre $primaryUrl en el Tesla" to MaterialTheme.colorScheme.secondary
+            else ->
+                "Sin servidor ni Docker • Pulsa INICIAR y abre $primaryUrl" to MaterialTheme.colorScheme.onSurfaceVariant
+        }
     }
 
     val modeShortLabel = when (state.connectionMode) {
@@ -286,7 +321,7 @@ fun ProjectionDashboardScreen(
         }
         ConnectionMode.REVERSE_RELAY -> "Relay"
         ConnectionMode.CLOUDFLARE_DDNS_LOCAL -> "Local 0 MB"
-        ConnectionMode.LEGACY_VPN_TUNNEL -> "Local"
+        ConnectionMode.LEGACY_VPN_TUNNEL -> "Directo 0 MB"
     }
 
     var hasBtConnectPermission by remember {
@@ -297,16 +332,41 @@ fun ProjectionDashboardScreen(
         )
     }
 
+    var pendingStartAfterVpn by remember { mutableStateOf(false) }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
-        viewModel.startProjection()
+        permissionRefreshKey++
+        if (pendingStartAfterVpn) {
+            pendingStartAfterVpn = false
+            viewModel.startProjection()
+        }
+    }
+
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        permissionRefreshKey++
+        val shouldStart = pendingStartAfterVpn
+        pendingStartAfterVpn = false
+        if (res.resultCode == Activity.RESULT_OK) {
+            uiScope.launch { snackbarHostState.showSnackbar("Permiso VPN local concedido") }
+            if (shouldStart) {
+                viewModel.startProjection()
+            }
+        } else {
+            uiScope.launch {
+                snackbarHostState.showSnackbar("Permiso VPN cancelado (necesario en Modo Directo)")
+            }
+        }
     }
 
     val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasBtConnectPermission = granted
+        permissionRefreshKey++
         viewModel.refreshPairedBluetoothDevices()
         if (!granted) {
             uiScope.launch {
@@ -318,6 +378,7 @@ fun ProjectionDashboardScreen(
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        permissionRefreshKey++
         if (granted) {
             viewModel.setMicrophoneEnabled(true)
         } else {
@@ -329,13 +390,33 @@ fun ProjectionDashboardScreen(
     }
 
     val onStartClicked: () -> Unit = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        val needsVpn = state.isDirectVpnMode &&
+            runCatching { VpnService.prepare(context) }.getOrNull() != null
+        val needsNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            viewModel.startProjection()
+        when {
+            state.isDirectVpnMode && hasVpnConflict -> {
+                uiScope.launch {
+                    snackbarHostState.showSnackbar("Desconecta tu otra VPN o cambia al Modo Hub Docker")
+                }
+            }
+            needsVpn -> {
+                val prepIntent = runCatching { VpnService.prepare(context) }.getOrNull()
+                if (prepIntent != null) {
+                    pendingStartAfterVpn = true
+                    vpnPermissionLauncher.launch(prepIntent)
+                } else {
+                    viewModel.startProjection()
+                }
+            }
+            needsNotif -> {
+                pendingStartAfterVpn = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            else -> {
+                viewModel.startProjection()
+            }
         }
     }
 
@@ -412,10 +493,24 @@ fun ProjectionDashboardScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshAccessibilityStatus()
+                hasBtConnectPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                    PackageManager.PERMISSION_GRANTED
+                permissionRefreshKey++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val onOpenVpnSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+        }.onFailure {
+            uiScope.launch {
+                snackbarHostState.showSnackbar("No se pudo abrir Ajustes de VPN")
+            }
+        }
     }
 
     val onOpenAccessibilitySettings: () -> Unit = {
@@ -426,6 +521,47 @@ fun ProjectionDashboardScreen(
                 snackbarHostState.showSnackbar("No se pudo abrir Ajustes de Accesibilidad")
             }
         }
+    }
+
+    val onPermissionAction: (PermissionAction) -> Unit = { action ->
+        when (action) {
+            PermissionAction.REQUEST_VPN -> {
+                val prepIntent = runCatching { VpnService.prepare(context) }.getOrNull()
+                if (prepIntent != null) {
+                    pendingStartAfterVpn = false
+                    vpnPermissionLauncher.launch(prepIntent)
+                } else {
+                    permissionRefreshKey++
+                    uiScope.launch { snackbarHostState.showSnackbar("Permiso VPN ya concedido") }
+                }
+            }
+            PermissionAction.OPEN_VPN_SETTINGS -> onOpenVpnSettings()
+            PermissionAction.REQUEST_NOTIFICATIONS -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pendingStartAfterVpn = false
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            PermissionAction.OPEN_BATTERY_SETTINGS -> onOpenBatterySettings()
+            PermissionAction.REQUEST_BLUETOOTH -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                }
+            }
+            PermissionAction.OPEN_ACCESSIBILITY_SETTINGS -> onOpenAccessibilitySettings()
+            PermissionAction.REQUEST_MICROPHONE -> {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    val onSelectDirectMode: () -> Unit = {
+        viewModel.selectConnectionMode(ConnectionMode.LEGACY_VPN_TUNNEL)
+        permissionRefreshKey++
+    }
+    val onSelectHubMode: () -> Unit = {
+        viewModel.selectConnectionMode(ConnectionMode.HYBRID_LOCAL_FIRST)
+        permissionRefreshKey++
     }
 
     val onOpenAppInfoSettings: () -> Unit = {
@@ -547,6 +683,10 @@ fun ProjectionDashboardScreen(
                         localReadiness = localReadiness,
                         primarySubtitle = primarySubtitle,
                         primarySubtitleColor = primarySubtitleColor,
+                        permissionItems = permissionItems,
+                        onPermissionAction = onPermissionAction,
+                        onSelectDirectMode = onSelectDirectMode,
+                        onSelectHubMode = onSelectHubMode,
                         onStart = onStartClicked,
                         onStop = viewModel::stopProjection,
                         onCopyUrl = onCopyUrl,
@@ -574,7 +714,14 @@ fun ProjectionDashboardScreen(
                     DashboardTab.SETTINGS -> SettingsTabContent(
                         state = state,
                         carrierIp = carrierEndpoint?.ipAddress,
+                        directVpnUrl = directVpnUrl,
+                        permissionItems = permissionItems,
                         hasBtConnectPermission = hasBtConnectPermission,
+                        onPermissionAction = onPermissionAction,
+                        onSelectDirectMode = onSelectDirectMode,
+                        onSelectHubMode = onSelectHubMode,
+                        onVirtualIpChanged = viewModel::updateVirtualTunnelIp,
+                        onCopyUrl = onCopyUrl,
                         onTestHubConnection = viewModel::testHubConnection,
                         onToggleLocalMethod = viewModel::setLocalMethodEnabled,
                         onToggleRelayMethod = viewModel::setRelayMethodEnabled,
@@ -892,6 +1039,10 @@ private fun HomeTabContent(
     localReadiness: LocalMethodReadiness,
     primarySubtitle: String,
     primarySubtitleColor: Color,
+    permissionItems: List<PermissionCheckItem>,
+    onPermissionAction: (PermissionAction) -> Unit,
+    onSelectDirectMode: () -> Unit,
+    onSelectHubMode: () -> Unit,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onCopyUrl: (String) -> Unit,
@@ -910,6 +1061,9 @@ private fun HomeTabContent(
     val scrollState = rememberScrollState()
     val relayEnabledMode = state.connectionMode == ConnectionMode.REVERSE_RELAY ||
         state.connectionMode == ConnectionMode.HYBRID_LOCAL_FIRST
+    val missingPermissions = remember(permissionItems) {
+        permissionItems.filter { !it.isGranted }
+    }
     LaunchedEffect(state.relayPairCode) {
         if (relayEnabledMode && !state.relayPairCode.isNullOrBlank()) {
             scrollState.animateScrollTo(0)
@@ -924,7 +1078,23 @@ private fun HomeTabContent(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (!state.isHubConfigured) {
+        if (!state.isRunning) {
+            ConnectionModeSelectorCard(
+                isDirectVpnMode = state.isDirectVpnMode,
+                onSelectDirectMode = onSelectDirectMode,
+                onSelectHubMode = onSelectHubMode
+            )
+        }
+
+        if (missingPermissions.isNotEmpty()) {
+            PermissionsHealthCard(
+                items = permissionItems,
+                showOnlyMissing = true,
+                onAction = onPermissionAction
+            )
+        }
+
+        if (!state.isDirectVpnMode && !state.isHubConfigured) {
             HubQuickSetupCard(
                 state = state,
                 initiallyExpanded = true,
@@ -1635,7 +1805,14 @@ private fun GuideStepCard(
 private fun SettingsTabContent(
     state: ProjectionState,
     carrierIp: String?,
+    directVpnUrl: String,
+    permissionItems: List<PermissionCheckItem>,
     hasBtConnectPermission: Boolean,
+    onPermissionAction: (PermissionAction) -> Unit,
+    onSelectDirectMode: () -> Unit,
+    onSelectHubMode: () -> Unit,
+    onVirtualIpChanged: (String) -> Unit,
+    onCopyUrl: (String) -> Unit,
     onTestHubConnection: suspend (String) -> Result<String>,
     onToggleLocalMethod: (Boolean) -> Unit,
     onToggleRelayMethod: (Boolean) -> Unit,
@@ -1679,21 +1856,43 @@ private fun SettingsTabContent(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        HubQuickSetupCard(
-            state = state,
-            initiallyExpanded = !state.isHubConfigured,
-            onRelayUrlChanged = onRelayUrlChanged,
-            onRelayTokenChanged = onRelayTokenChanged,
-            onTestHubConnection = onTestHubConnection,
-            onApplyRelayConfig = onApplyRelayConfig
+        ConnectionModeSelectorCard(
+            isDirectVpnMode = state.isDirectVpnMode,
+            onSelectDirectMode = onSelectDirectMode,
+            onSelectHubMode = onSelectHubMode
         )
 
-        ConnectionPreferencesCard(
-            state = state,
-            onToggleLocalMethod = onToggleLocalMethod,
-            onToggleRelayMethod = onToggleRelayMethod,
-            onToggleAutoSwitchToLocal = onToggleAutoSwitchToLocal
+        PermissionsHealthCard(
+            items = permissionItems,
+            showOnlyMissing = false,
+            onAction = onPermissionAction
         )
+
+        if (state.isDirectVpnMode) {
+            DirectVpnModeCard(
+                state = state,
+                directVpnUrl = directVpnUrl,
+                onVirtualIpChanged = onVirtualIpChanged,
+                onToggleLocalOnly = onToggleLocalOnly,
+                onCopyUrl = onCopyUrl
+            )
+        } else {
+            HubQuickSetupCard(
+                state = state,
+                initiallyExpanded = !state.isHubConfigured,
+                onRelayUrlChanged = onRelayUrlChanged,
+                onRelayTokenChanged = onRelayTokenChanged,
+                onTestHubConnection = onTestHubConnection,
+                onApplyRelayConfig = onApplyRelayConfig
+            )
+
+            ConnectionPreferencesCard(
+                state = state,
+                onToggleLocalMethod = onToggleLocalMethod,
+                onToggleRelayMethod = onToggleRelayMethod,
+                onToggleAutoSwitchToLocal = onToggleAutoSwitchToLocal
+            )
+        }
 
         DisplayAndVoiceCard(
             state = state,
@@ -1726,13 +1925,15 @@ private fun SettingsTabContent(
             onTestDisableHotspot = onTestDisableHotspot
         )
 
-        AuthorizedDevicesCard(
-            state = state,
-            onRevokeDevice = onRevokeDevice,
-            onRevokeAllDevices = onRevokeAllDevices,
-            onOpenPairWindow = onOpenPairWindow,
-            onClosePairWindow = onClosePairWindow
-        )
+        if (!state.isDirectVpnMode) {
+            AuthorizedDevicesCard(
+                state = state,
+                onRevokeDevice = onRevokeDevice,
+                onRevokeAllDevices = onRevokeAllDevices,
+                onOpenPairWindow = onOpenPairWindow,
+                onClosePairWindow = onClosePairWindow
+            )
+        }
 
         OutlinedButton(
             onClick = onOpenBatterySettings,
@@ -1760,6 +1961,309 @@ private fun SettingsTabContent(
         )
 
         Spacer(modifier = Modifier.height(96.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ConnectionModeSelectorCard(
+    isDirectVpnMode: Boolean,
+    onSelectDirectMode: () -> Unit,
+    onSelectHubMode: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, TeslaSemanticColors.cardBorder),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Modo de conexión",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = isDirectVpnMode,
+                    onClick = onSelectDirectMode,
+                    label = { Text("Directo · Sin servidor") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.WifiTethering,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                )
+                FilterChip(
+                    selected = !isDirectVpnMode,
+                    onClick = onSelectHubMode,
+                    label = { Text("Hub Docker · HTTPS + Relay") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Hub,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                )
+            }
+            Text(
+                text = if (isDirectVpnMode) {
+                    "Solo Hotspot + VPN local (169.254.88.1:8080). Sin Docker, sin dominio y 0 MB de datos."
+                } else {
+                    "Dominio propio, HTTPS, respaldo por datos móviles, modo sigilo 404 y hasta 5 móviles."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionsHealthCard(
+    items: List<PermissionCheckItem>,
+    showOnlyMissing: Boolean,
+    onAction: (PermissionAction) -> Unit
+) {
+    val missingItems = remember(items) { items.filter { !it.isGranted } }
+    val allGranted = missingItems.isEmpty()
+    val grantedCount = items.size - missingItems.size
+    var expanded by rememberSaveable(allGranted) { mutableStateOf(!allGranted) }
+    val displayedItems = if (showOnlyMissing) missingItems else items
+
+    if (showOnlyMissing && allGranted) return
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f)),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (allGranted) {
+                MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)
+            } else {
+                TeslaSemanticColors.warning.copy(alpha = 0.7f)
+            }
+        ),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !showOnlyMissing) { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (allGranted) Icons.Default.CheckCircle else Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = if (allGranted) MaterialTheme.colorScheme.secondary else TeslaSemanticColors.warning
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (allGranted) {
+                            "Todos los permisos activos ($grantedCount/${items.size})"
+                        } else {
+                            "Permisos pendientes (${missingItems.size})"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (allGranted) {
+                            "Tu móvil está listo para proyectar sin cortes."
+                        } else {
+                            "Activa los elementos marcados para que la app funcione correctamente."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!showOnlyMissing) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (expanded) "Contraer" else "Expandir"
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = showOnlyMissing || expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    displayedItems.forEach { item ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = when {
+                                item.isGranted -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                item.severity == PermissionSeverity.REQUIRED -> TeslaSemanticColors.dangerContainer
+                                else -> TeslaSemanticColors.warningContainer
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (item.isGranted) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = when {
+                                        item.isGranted -> MaterialTheme.colorScheme.secondary
+                                        item.severity == PermissionSeverity.REQUIRED -> MaterialTheme.colorScheme.error
+                                        else -> TeslaSemanticColors.warning
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = item.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (!item.isGranted) {
+                                    Button(
+                                        onClick = { onAction(item.action) },
+                                        modifier = Modifier.defaultMinSize(minHeight = 38.dp),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text(item.actionLabel)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DirectVpnModeCard(
+    state: ProjectionState,
+    directVpnUrl: String,
+    onVirtualIpChanged: (String) -> Unit,
+    onToggleLocalOnly: (Boolean) -> Unit,
+    onCopyUrl: (String) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, TeslaSemanticColors.cardBorder),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Modo Directo (Sin servidor)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (state.isVpnActive) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    }
+                ) {
+                    Text(
+                        text = if (state.isVpnActive) "VPN activa" else "En espera",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (state.isVpnActive) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = "Dirección fija para guardar en favoritos del Tesla:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onCopyUrl(directVpnUrl) },
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = directVpnUrl,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(Icons.Default.ContentCopy, contentDescription = "Copiar URL")
+                }
+            }
+
+            Text(
+                text = "IP virtual local",
+                style = MaterialTheme.typography.labelLarge
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TeslaDnsVpnService.VIRTUAL_IP_PRESETS.take(2).forEach { preset ->
+                    FilterChip(
+                        selected = state.virtualTunnelIp == preset.ip,
+                        onClick = { onVirtualIpChanged(preset.ip) },
+                        label = { Text(preset.label) }
+                    )
+                }
+            }
+
+            MethodToggleRow(
+                title = "Solo clientes Wi-Fi locales",
+                subtitle = "Bloquea conexiones externas fuera de tu Hotspot Wi-Fi.",
+                checked = state.localClientsOnly,
+                onCheckedChange = onToggleLocalOnly
+            )
+        }
     }
 }
 
@@ -2303,57 +2807,59 @@ private fun AdvancedDiagnosticsCard(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     HorizontalDivider(color = TeslaSemanticColors.borderSubtle)
 
-                    val (_, relayColor) = syncHealthColors(
-                        if (state.isRelayConnected) SyncHealth.CONNECTED else state.relayHealth
-                    )
-                    MetricRow("Servidor Hub", state.relayStatus)
-                    Text(
-                        text = carrierIp?.let { "IP móvil 4G/5G: $it" }
-                            ?: "IP móvil 4G/5G: sin detectar (usando Wi-Fi)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (carrierIp != null) MaterialTheme.colorScheme.secondary else relayColor
-                    )
+                    if (!state.isDirectVpnMode) {
+                        val (_, relayColor) = syncHealthColors(
+                            if (state.isRelayConnected) SyncHealth.CONNECTED else state.relayHealth
+                        )
+                        MetricRow("Servidor Hub", state.relayStatus)
+                        Text(
+                            text = carrierIp?.let { "IP móvil 4G/5G: $it" }
+                                ?: "IP móvil 4G/5G: sin detectar (usando Wi-Fi)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (carrierIp != null) MaterialTheme.colorScheme.secondary else relayColor
+                        )
 
-                    val (_, ddnsColor) = syncHealthColors(state.ddnsHealth)
-                    Text(
-                        text = "Subdominio local: ${state.customDomain} • ${state.ddnsStatus}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (state.ddnsHealth == SyncHealth.IDLE) MaterialTheme.colorScheme.onSurfaceVariant else ddnsColor
-                    )
+                        val (_, ddnsColor) = syncHealthColors(state.ddnsHealth)
+                        Text(
+                            text = "Subdominio local: ${state.customDomain} • ${state.ddnsStatus}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.ddnsHealth == SyncHealth.IDLE) MaterialTheme.colorScheme.onSurfaceVariant else ddnsColor
+                        )
 
-                    state.certificateInfo?.let { cert ->
-                        val dateText = remember(cert.expiresAtMs) {
-                            SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(cert.expiresAtMs))
+                        state.certificateInfo?.let { cert ->
+                            val dateText = remember(cert.expiresAtMs) {
+                                SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(cert.expiresAtMs))
+                            }
+                            Text(
+                                text = "Certificado TLS: ${cert.subjectCn} • Expira $dateText (${cert.daysRemaining} días)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        Text(
-                            text = "Certificado TLS: ${cert.subjectCn} • Expira $dateText (${cert.daysRemaining} días)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (state.certRenewalStatus.isNotBlank()) {
-                        val (_, renewalColor) = syncHealthColors(state.certRenewalHealth)
-                        Text(
-                            text = state.certRenewalStatus,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = renewalColor
-                        )
-                    }
+                        if (state.certRenewalStatus.isNotBlank()) {
+                            val (_, renewalColor) = syncHealthColors(state.certRenewalHealth)
+                            Text(
+                                text = state.certRenewalStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = renewalColor
+                            )
+                        }
 
-                    OutlinedButton(
-                        onClick = onSyncHubNow,
-                        enabled = state.ddnsHealth != SyncHealth.SYNCING,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 46.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Sync, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Sincronizar Hub ahora")
-                    }
+                        OutlinedButton(
+                            onClick = onSyncHubNow,
+                            enabled = state.ddnsHealth != SyncHealth.SYNCING,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 46.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Sincronizar Hub ahora")
+                        }
 
-                    HorizontalDivider(color = TeslaSemanticColors.borderSubtle)
+                        HorizontalDivider(color = TeslaSemanticColors.borderSubtle)
+                    }
 
                     Text(
                         text = "Fuente de vídeo",
@@ -2408,62 +2914,64 @@ private fun AdvancedDiagnosticsCard(
                         } ?: "Sin eventos"
                     MetricRow("Último control", inputSummary)
 
-                    HorizontalDivider(color = TeslaSemanticColors.borderSubtle)
+                    if (!state.isDirectVpnMode) {
+                        HorizontalDivider(color = TeslaSemanticColors.borderSubtle)
 
-                    OutlinedTextField(
-                        value = state.relayServerUrl,
-                        onValueChange = onRelayUrlChanged,
-                        label = { Text("URL del Hub HTTPS") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = state.relayAuthToken,
-                        onValueChange = onRelayTokenChanged,
-                        label = { Text("Token del Hub (RELAY_TOKEN)") },
-                        singleLine = true,
-                        visualTransformation = if (showHubToken) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showHubToken = !showHubToken }) {
-                                Icon(
-                                    imageVector = if (showHubToken) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showHubToken) "Ocultar token" else "Mostrar token"
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (BuildConfig.DEFAULT_RELAY_TOKEN.isNotBlank() &&
-                            state.relayAuthToken != BuildConfig.DEFAULT_RELAY_TOKEN
+                        OutlinedTextField(
+                            value = state.relayServerUrl,
+                            onValueChange = onRelayUrlChanged,
+                            label = { Text("URL del Hub HTTPS") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = state.relayAuthToken,
+                            onValueChange = onRelayTokenChanged,
+                            label = { Text("Token del Hub (RELAY_TOKEN)") },
+                            singleLine = true,
+                            visualTransformation = if (showHubToken) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showHubToken = !showHubToken }) {
+                                    Icon(
+                                        imageVector = if (showHubToken) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (showHubToken) "Ocultar token" else "Mostrar token"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = onRestoreDefaultRelayToken,
+                            if (BuildConfig.DEFAULT_RELAY_TOKEN.isNotBlank() &&
+                                state.relayAuthToken != BuildConfig.DEFAULT_RELAY_TOKEN
+                            ) {
+                                OutlinedButton(
+                                    onClick = onRestoreDefaultRelayToken,
+                                    modifier = Modifier.defaultMinSize(minHeight = 46.dp),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.Restore, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Restaurar token integrado")
+                                }
+                            }
+                            Button(
+                                onClick = onApplyRelayConfig,
                                 modifier = Modifier.defaultMinSize(minHeight = 46.dp),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
-                                Icon(Icons.Default.Restore, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Restaurar token integrado")
+                                Text("Guardar config")
                             }
                         }
-                        Button(
-                            onClick = onApplyRelayConfig,
-                            modifier = Modifier.defaultMinSize(minHeight = 46.dp),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text("Guardar config")
-                        }
+                        Text(
+                            text = "Sala de este móvil: ${state.relayRoomId.take(8)}…",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    Text(
-                        text = "Sala de este móvil: ${state.relayRoomId.take(8)}…",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
         }

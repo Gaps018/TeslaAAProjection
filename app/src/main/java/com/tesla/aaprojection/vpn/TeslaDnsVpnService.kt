@@ -2,9 +2,12 @@ package com.tesla.aaprojection.vpn
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.system.OsConstants
 import com.tesla.aaprojection.TeslaProjectionApp
 import com.tesla.aaprojection.domain.model.ProjectionState
 import com.tesla.aaprojection.server.NetworkAddressResolver
@@ -121,10 +124,13 @@ class TeslaDnsVpnService : VpnService() {
 
     private fun establishVirtualIpTunnel(virtualIp: String): ParcelFileDescriptor? {
         val builder = Builder()
-            .setSession("Tesla AA Tunnel ($virtualIp)")
+            .setSession("Tesla AA Local ($virtualIp)")
             .addAddress(virtualIp, 32)
             .addRoute(virtualIp, 32)
             .setMtu(1500)
+        // Restrict local VPN exclusively to this app so Maps, Waze, Spotify and mobile data are untouched.
+        runCatching { builder.addAllowedApplication(packageName) }
+        runCatching { builder.allowFamily(OsConstants.AF_INET6) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
@@ -191,30 +197,45 @@ class TeslaDnsVpnService : VpnService() {
 
         val VIRTUAL_IP_PRESETS: List<VirtualIpPreset> = listOf(
             VirtualIpPreset(
+                ip = "169.254.88.1",
+                label = "169.254.88.1 (Link-Local)",
+                note = "Android 15/16 + Tesla · Recomendada (sin servidor)",
+                safety = VirtualIpSafety.IANA_UNROUTABLE_SAFE
+            ),
+            VirtualIpPreset(
+                ip = "169.254.77.1",
+                label = "169.254.77.1 (Alt.)",
+                note = "Link-Local alternativa",
+                safety = VirtualIpSafety.IANA_UNROUTABLE_SAFE
+            ),
+            VirtualIpPreset(
                 ip = "198.18.0.1",
                 label = "198.18.0.1 (IANA)",
-                note = "Reservada IANA · 0% riesgo internet (probar 1.º)",
+                note = "Legacy Android ≤14 (no Android 15+)",
                 safety = VirtualIpSafety.IANA_UNROUTABLE_SAFE
             ),
             VirtualIpPreset(
                 ip = "203.0.113.1",
                 label = "203.0.113.1 (TEST-NET)",
-                note = "Reservada IANA · 0% riesgo internet",
+                note = "Legacy Android ≤14",
                 safety = VirtualIpSafety.IANA_UNROUTABLE_SAFE
-            ),
-            VirtualIpPreset(
-                ip = "100.127.254.1",
-                label = "100.127.254.1 (CGNAT)",
-                note = "No enrutable en internet",
-                safety = VirtualIpSafety.IANA_UNROUTABLE_SAFE
-            ),
-            VirtualIpPreset(
-                ip = "9.9.0.1",
-                label = "9.9.0.1 (Compat.)",
-                note = "Alta compatibilidad Tesla (añadir registro CAA)",
-                safety = VirtualIpSafety.PUBLIC_ROUTABLE_EXTERNAL
             )
         )
+
+        fun isAnotherVpnActive(context: Context, ownVpnActive: Boolean): Boolean {
+            if (ownVpnActive) return false
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
+            if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                return true
+            }
+            @Suppress("DEPRECATION")
+            return cm.allNetworks.any { network ->
+                cm.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+        }
 
         fun start(context: Context, virtualIp: String) {
             val intent = Intent(context, TeslaDnsVpnService::class.java).apply {
@@ -233,8 +254,14 @@ class TeslaDnsVpnService : VpnService() {
 
         fun classifyVirtualIp(ip: String): VirtualIpSafety {
             val o = NetworkAddressResolver.parseIpv4Octets(ip) ?: return VirtualIpSafety.INVALID
-            if (o[0] == 0 || o[0] == 127 || (o[0] == 169 && o[1] == 254) || o[0] >= 224) {
+            if (o[0] == 0 || o[0] == 127 || o[0] >= 224) {
                 return VirtualIpSafety.INVALID
+            }
+            // RFC 3927 Link-Local (169.254.0.0/16): excluded from Android 15+ VPN ingress discard
+            // and reachable from Tesla's in-car browser over the local Hotspot.
+            if (o[0] == 169 && o[1] == 254) {
+                val isNetworkOrBroadcast = (o[2] == 0 && o[3] == 0) || (o[2] == 255 && o[3] == 255)
+                return if (isNetworkOrBroadcast) VirtualIpSafety.INVALID else VirtualIpSafety.IANA_UNROUTABLE_SAFE
             }
             if (NetworkAddressResolver.isRfc1918Private(ip)) {
                 return VirtualIpSafety.PRIVATE_BLOCKED_BY_TESLA

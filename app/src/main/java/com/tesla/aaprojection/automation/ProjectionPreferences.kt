@@ -119,7 +119,11 @@ object ProjectionPreferences {
             }
         }
 
-        val resolvedMode = savedMode ?: ConnectionMode.HYBRID_LOCAL_FIRST
+        val resolvedMode = savedMode ?: if (cleanBuildToken.isNotEmpty()) {
+            ConnectionMode.HYBRID_LOCAL_FIRST
+        } else {
+            ConnectionMode.LEGACY_VPN_TUNNEL
+        }
 
         val relayHost = RelayWireCodec.normalizeRelayPhoneUri(cleanBuildUrl)?.host?.lowercase()
         val trimmedSavedDomain = savedLocalDomain.trim()
@@ -147,7 +151,6 @@ object ProjectionPreferences {
 
     fun loadInitialState(context: Context): ProjectionState {
         val p = prefs(context)
-        val isAndroid15OrHigher = Build.VERSION.SDK_INT >= 35
         val savedMode = p.getString(KEY_CONNECTION_MODE, null)
             ?.let { runCatching { ConnectionMode.valueOf(it) }.getOrNull() }
         val savedCustomDomain = p.getString(KEY_CUSTOM_DOMAIN, "").orEmpty()
@@ -198,10 +201,15 @@ object ProjectionPreferences {
             .trim()
             .ifBlank { ProjectionState.DEFAULT_DOMAIN }
 
-        val virtualIp = p.getString(KEY_VIRTUAL_TUNNEL_IP, ProjectionState.DEFAULT_VIRTUAL_TUNNEL_IP)
+        val storedVirtualIp = p.getString(KEY_VIRTUAL_TUNNEL_IP, ProjectionState.DEFAULT_VIRTUAL_TUNNEL_IP)
             ?.trim()
-            ?.ifBlank { ProjectionState.DEFAULT_VIRTUAL_TUNNEL_IP }
-            ?: ProjectionState.DEFAULT_VIRTUAL_TUNNEL_IP
+            .orEmpty()
+        val virtualIp = if (storedVirtualIp.isBlank() || storedVirtualIp == "198.18.0.1") {
+            p.edit().putString(KEY_VIRTUAL_TUNNEL_IP, ProjectionState.DEFAULT_VIRTUAL_TUNNEL_IP).apply()
+            ProjectionState.DEFAULT_VIRTUAL_TUNNEL_IP
+        } else {
+            storedVirtualIp
+        }
 
         val cfApiToken = p.getString(KEY_CF_API_TOKEN, "").orEmpty().trim()
             .ifBlank { BuildConfig.DEFAULT_CF_API_TOKEN.trim() }
@@ -232,7 +240,7 @@ object ProjectionPreferences {
             nightModeSetting = nightSetting,
             customDomain = domain,
             virtualTunnelIp = virtualIp,
-            autoStartVpnWithProjection = p.getBoolean(KEY_AUTO_START_VPN, !isAndroid15OrHigher),
+            autoStartVpnWithProjection = p.getBoolean(KEY_AUTO_START_VPN, true),
             connectionMode = resolutionConfig.connectionMode,
             cloudflareApiToken = cfApiToken,
             cloudflareZoneId = cfZoneId,

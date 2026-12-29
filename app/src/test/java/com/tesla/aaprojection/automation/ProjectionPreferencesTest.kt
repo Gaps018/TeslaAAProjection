@@ -106,7 +106,7 @@ class ProjectionPreferencesTest {
     }
 
     @Test
-    fun freshInstallWithoutBakedToken_defaultsToHybridLocalFirstWithBlankUrl() {
+    fun freshInstallWithoutBakedToken_defaultsToDirectVpnModeWithBlankUrl() {
         val result = ProjectionPreferences.resolvePreconfiguredConnection(
             sdkInt = 37,
             savedMode = null,
@@ -119,7 +119,7 @@ class ProjectionPreferencesTest {
             buildRelayPin = ""
         )
         assertFalse(result.didApplyPreconfig)
-        assertEquals(ConnectionMode.HYBRID_LOCAL_FIRST, result.connectionMode)
+        assertEquals(ConnectionMode.LEGACY_VPN_TUNNEL, result.connectionMode)
         assertEquals("", result.relayServerUrl)
         assertEquals("", result.relayAuthToken)
 
@@ -135,7 +135,7 @@ class ProjectionPreferencesTest {
             buildRelayPin = ""
         )
         assertFalse(api34.didApplyPreconfig)
-        assertEquals(ConnectionMode.HYBRID_LOCAL_FIRST, api34.connectionMode)
+        assertEquals(ConnectionMode.LEGACY_VPN_TUNNEL, api34.connectionMode)
         assertEquals("", api34.relayServerUrl)
     }
 }

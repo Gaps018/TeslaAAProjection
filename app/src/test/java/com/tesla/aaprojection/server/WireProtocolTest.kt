@@ -78,6 +78,12 @@ class WireProtocolTest {
 
     @Test
     fun classifyVirtualIp_andIsUsableTunnelIp_enforceTeslaAndSafetyRules() {
+        assertEquals(VirtualIpSafety.IANA_UNROUTABLE_SAFE, TeslaDnsVpnService.classifyVirtualIp("169.254.88.1"))
+        assertEquals(VirtualIpSafety.IANA_UNROUTABLE_SAFE, TeslaDnsVpnService.classifyVirtualIp("169.254.77.1"))
+        assertTrue(TeslaDnsVpnService.isUsableTunnelIp("169.254.88.1"))
+        assertEquals(VirtualIpSafety.INVALID, TeslaDnsVpnService.classifyVirtualIp("169.254.0.0"))
+        assertEquals(VirtualIpSafety.INVALID, TeslaDnsVpnService.classifyVirtualIp("169.254.255.255"))
+
         assertEquals(VirtualIpSafety.IANA_UNROUTABLE_SAFE, TeslaDnsVpnService.classifyVirtualIp("198.18.0.1"))
         assertEquals(VirtualIpSafety.IANA_UNROUTABLE_SAFE, TeslaDnsVpnService.classifyVirtualIp("203.0.113.1"))
         assertEquals(VirtualIpSafety.IANA_UNROUTABLE_SAFE, TeslaDnsVpnService.classifyVirtualIp("100.127.254.1"))
@@ -102,6 +108,7 @@ class WireProtocolTest {
 
     @Test
     fun networkAddressResolver_classifiesInterfacesAndFiltersLocalClients() {
+        assertEquals(EndpointCategory.VIRTUAL_TUNNEL, NetworkAddressResolver.classifyIpv4("tun0", "169.254.88.1"))
         assertEquals(EndpointCategory.VIRTUAL_TUNNEL, NetworkAddressResolver.classifyIpv4("tun0", "198.18.0.1"))
         assertEquals(EndpointCategory.CARRIER_PUBLIC, NetworkAddressResolver.classifyIpv4("rmnet17", "5.78.216.216"))
         assertEquals(EndpointCategory.PRIVATE_LAN, NetworkAddressResolver.classifyIpv4("ap_br_wlan2", "10.40.67.222"))
@@ -142,6 +149,17 @@ class WireProtocolTest {
 
         val sortedApi34 = NetworkAddressResolver.sortEndpoints(sampleEndpoints, vpnIngressFiltered = false)
         assertEquals("tun0", sortedApi34.first().interfaceName)
+
+        val linkLocalEndpoints = sampleEndpoints + NetworkEndpoint(
+            "tun1",
+            "169.254.88.1",
+            "http://169.254.88.1:8080",
+            false,
+            EndpointCategory.VIRTUAL_TUNNEL
+        )
+        val sortedWithLinkLocal = NetworkAddressResolver.sortEndpoints(linkLocalEndpoints, vpnIngressFiltered = true)
+        assertEquals("tun1", sortedWithLinkLocal.first().interfaceName)
+        assertEquals("169.254.88.1", sortedWithLinkLocal.first().ipAddress)
     }
 
     @Test

@@ -174,6 +174,9 @@ data class ProjectionState(
     val isAccessibilityServiceEnabled: Boolean = false,
     val headUnitAutomationStatus: String = ""
 ) {
+    val isDirectVpnMode: Boolean
+        get() = connectionMode == ConnectionMode.LEGACY_VPN_TUNNEL
+
     val isLocalMethodEnabled: Boolean
         get() = connectionMode == ConnectionMode.HYBRID_LOCAL_FIRST ||
             connectionMode == ConnectionMode.CLOUDFLARE_DDNS_LOCAL
@@ -202,7 +205,7 @@ data class ProjectionState(
         const val DEFAULT_HTTP_PORT = 8080
         const val DEFAULT_HTTPS_PORT = 8443
         const val DEFAULT_DOMAIN = "local.example.com"
-        const val DEFAULT_VIRTUAL_TUNNEL_IP = "198.18.0.1"
+        const val DEFAULT_VIRTUAL_TUNNEL_IP = "169.254.88.1"
         const val DEFAULT_RELAY_URL = ""
 
         fun resolveModeFromToggles(localEnabled: Boolean, relayEnabled: Boolean): ConnectionMode = when {

@@ -6,13 +6,17 @@
 
 Project **Android Auto** directly onto your **Tesla** in-car browser — **no root required** — using a **hybrid Local-First (0 MB cellular data over Wi-Fi Hotspot)** architecture with automatic **Self-Hosted Relay** fallback.
 
-> Created and maintained by **Gaps018** (`v1.6.0`) under the **GNU General Public License v3.0** ([LICENSE](LICENSE)).
+> Created and maintained by **Gaps018** (`v1.7.0`) under the **GNU General Public License v3.0** ([LICENSE](LICENSE)).
 
 ---
 
 ## Features
 
-- **Hybrid Local-First (0 MB Cellular Data) + Relay Fallback**: Automatically connects your Tesla browser directly to the phone over your mobile Hotspot using isolated per-user wildcard DNS (`u-xxxxxxxxxx.l.example.com`) and a wildcard TLS certificate served by your hub, while keeping the reverse WebSocket relay ready whenever direct local reachability isn't active.
+- **Two Adaptive Modes — Pick What Fits You (Settings Adapt Automatically)**:
+  - **Direct Mode (No Server / No Docker)**: Uses an app-scoped Link-Local VPN (`169.254.88.1:8080`, RFC 3927 — compatible with Android 15/16 and Tesla's browser without interfering with Maps, Waze, or mobile data). Zero Docker, zero domain, **0 MB cellular data** over your Hotspot.
+  - **Self-Hosted Docker Hub Mode (HTTPS + Relay)**: Full HTTPS domain, wildcard TLS (`*.l.example.com`) for **0 MB local Wi-Fi**, automatic **Relay fallback**, **up to 5 phones per car**, and stealth `VIEWER_SECRET_PATH` (`404`).
+  - The app automatically hides settings irrelevant to the selected mode to stay clean and uncluttered.
+- **Built-In Live Permissions Detector**: Automatically checks required and recommended permissions for your active mode (Local VPN, conflicting external VPNs, Notifications, Unrestricted Battery, Bluetooth, Accessibility auto-management, Microphone) and offers 1-tap activation.
 - **Live HUD Transport Indicator**: The Tesla web viewer shows real-time connection status right on both the collapsed top-right HUD pill and expanded header:
   - Green: `Local 0 MB · HUD` (direct Wi-Fi Hotspot)
   - Amber: `Relay Datos · HUD` (hub WebSocket relay)
@@ -40,9 +44,23 @@ flowchart LR
 
 ---
 
-## Complete Setup Guide (Zero to Driving)
+## Complete Setup Guide (Choose Your Mode)
 
-> **Total setup time: ~8 minutes (1-time setup, no root, no Android Studio required).**
+### Option A — Direct Mode (No Server, No Docker — ~1 Minute)
+
+Ideal if you just want Android Auto in your Tesla browser with **zero servers, zero domains, and 0 MB cellular data**:
+
+1. Download and install the signed APK from [**Releases**](../../releases).
+2. Open **TeslaAAProjection** — **Direct Mode (Sin servidor)** is selected by default.
+3. Follow the built-in **Permissions Detector** at the top of the screen (approve **Local VPN**, **Notifications**, **Unrestricted Battery**, and optionally **Bluetooth** / **Accessibility**). Disconnect any other VPN (WireGuard/Tailscale) while driving.
+4. Enable **Android Auto Head Unit Server** (Phone Settings → Android Auto → tap **Version** 10× → `⋮` → *Start head unit server*) or let Accessibility automate it.
+5. Turn on your phone's **Wi-Fi Hotspot**, connect your Tesla to it with **"Remain connected in Drive"** checked, tap **INICIAR**, and bookmark **`http://169.254.88.1:8080`** in the Tesla browser.
+
+---
+
+### Option B — Self-Hosted Docker Hub Mode (HTTPS + Relay + Multi-Phone — ~8 Minutes)
+
+Switch to **Hub Docker · HTTPS + Relay** in the app for clean HTTPS, cellular Relay fallback, up to 5 phones per car, stealth `404` URL protection, and compatibility with other VPNs on your phone.
 
 ### Step 1 — Server Setup (Cloudflare + Docker)
 
