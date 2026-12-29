@@ -6,13 +6,13 @@
 
 Project **Android Auto** directly onto your **Tesla** in-car browser — **no root required** — using a **hybrid Local-First (0 MB cellular data over Wi-Fi Hotspot)** architecture with automatic **Self-Hosted Relay** fallback.
 
-> Created and maintained by **Gaps018** (`v1.7.0`) under the **GNU General Public License v3.0** ([LICENSE](LICENSE)).
+> Created and maintained by **Gaps018** (`v1.7.1`) under the **GNU General Public License v3.0** ([LICENSE](LICENSE)).
 
 ---
 
 ## Features
 
-- **Two Adaptive Modes — Pick What Fits You (Settings Adapt Automatically)**:
+- **Minimal Obsidian OLED Interface & Adaptive Mode Dropdown**: Clean cockpit-inspired dark UI with a compact top-bar mode selector (`Directo ▾` / `Hub Docker ▾`) that automatically hides settings irrelevant to the active mode.
   - **Direct Mode (No Server / No Docker)**: Uses an app-scoped Link-Local VPN (`169.254.88.1:8080`, RFC 3927 — compatible with Android 15/16 and Tesla's browser without interfering with Maps, Waze, or mobile data). Zero Docker, zero domain, **0 MB cellular data** over your Hotspot.
   - **Self-Hosted Docker Hub Mode (HTTPS + Relay)**: Full HTTPS domain, wildcard TLS (`*.l.example.com`) for **0 MB local Wi-Fi**, automatic **Relay fallback**, **up to 5 phones per car**, and stealth `VIEWER_SECRET_PATH` (`404`).
   - The app automatically hides settings irrelevant to the selected mode to stay clean and uncluttered.

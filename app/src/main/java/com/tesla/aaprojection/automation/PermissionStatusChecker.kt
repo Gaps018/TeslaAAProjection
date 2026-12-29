@@ -45,11 +45,11 @@ object PermissionStatusChecker {
             items.add(
                 PermissionCheckItem(
                     id = "vpn_local",
-                    title = "VPN Local (IP fija del Tesla)",
+                    title = "VPN local",
                     description = if (vpnPrepared) {
-                        "Concedida · Solo afecta a esta app (no toca tus datos ni otras apps)."
+                        "Solo afecta a esta app"
                     } else {
-                        "Necesaria para exponer ${state.virtualTunnelIp} sin servidor ni Docker."
+                        "Necesaria para ${state.virtualTunnelIp}"
                     },
                     isGranted = vpnPrepared,
                     severity = PermissionSeverity.REQUIRED,
@@ -65,8 +65,8 @@ object PermissionStatusChecker {
                 items.add(
                     PermissionCheckItem(
                         id = "vpn_conflict",
-                        title = "Conflicto: otra VPN activa",
-                        description = "Desconecta tu otra VPN (WireGuard, Tailscale, etc.) para usar el Modo Directo, o cambia al Modo Hub Docker.",
+                        title = "Otra VPN activa",
+                        description = "Desconéctala o cambia a Hub Docker",
                         isGranted = false,
                         severity = PermissionSeverity.REQUIRED,
                         action = PermissionAction.OPEN_VPN_SETTINGS,
@@ -84,8 +84,8 @@ object PermissionStatusChecker {
             items.add(
                 PermissionCheckItem(
                     id = "notifications",
-                    title = "Notificaciones del servicio",
-                    description = "Mantiene el estado de la proyección visible y el botón Detener.",
+                    title = "Notificaciones",
+                    description = "Mantiene el servicio visible",
                     isGranted = notifGranted,
                     severity = PermissionSeverity.REQUIRED,
                     action = PermissionAction.REQUEST_NOTIFICATIONS,
@@ -101,8 +101,8 @@ object PermissionStatusChecker {
         items.add(
             PermissionCheckItem(
                 id = "battery",
-                title = "Batería sin restricciones",
-                description = "Evita que Android cierre el servidor al bloquear la pantalla.",
+                title = "Batería sin límites",
+                description = "Evita cortes con pantalla apagada",
                 isGranted = batteryUnrestricted,
                 severity = PermissionSeverity.RECOMMENDED,
                 action = PermissionAction.OPEN_BATTERY_SETTINGS,
@@ -120,8 +120,8 @@ object PermissionStatusChecker {
             items.add(
                 PermissionCheckItem(
                     id = "bluetooth",
-                    title = "Bluetooth (dispositivos cercanos)",
-                    description = "Necesario para arrancar y detener automáticamente con tu Tesla.",
+                    title = "Bluetooth",
+                    description = "Auto-inicio al conectar al Tesla",
                     isGranted = btGranted,
                     severity = PermissionSeverity.RECOMMENDED,
                     action = PermissionAction.REQUEST_BLUETOOTH,
@@ -135,8 +135,8 @@ object PermissionStatusChecker {
             items.add(
                 PermissionCheckItem(
                     id = "accessibility",
-                    title = "Accesibilidad (Auto AA y Hotspot)",
-                    description = "Enciende y apaga el Hotspot y el servidor de Android Auto sin pasos manuales.",
+                    title = "Accesibilidad",
+                    description = "Auto Hotspot y Android Auto",
                     isGranted = accEnabled,
                     severity = PermissionSeverity.RECOMMENDED,
                     action = PermissionAction.OPEN_ACCESSIBILITY_SETTINGS,
@@ -154,7 +154,7 @@ object PermissionStatusChecker {
                 PermissionCheckItem(
                     id = "microphone",
                     title = "Micrófono",
-                    description = "Activaste el micrófono para comandos de voz en Android Auto.",
+                    description = "Comandos de voz en Android Auto",
                     isGranted = micGranted,
                     severity = PermissionSeverity.REQUIRED,
                     action = PermissionAction.REQUEST_MICROPHONE,

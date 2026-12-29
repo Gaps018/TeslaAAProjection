@@ -6,13 +6,13 @@
 
 Proyecta **Android Auto** directamente en el navegador de tu **Tesla** — **sin necesidad de root** — usando una arquitectura **híbrida Local-First (0 MB de datos móviles por Hotspot Wi-Fi)** con respaldo automático por **Hub Relay autohospedado**.
 
-> Creado y mantenido por **Gaps018** (`v1.7.0`) bajo licencia **GNU General Public License v3.0** ([LICENSE](LICENSE)).
+> Creado y mantenido por **Gaps018** (`v1.7.1`) bajo licencia **GNU General Public License v3.0** ([LICENSE](LICENSE)).
 
 ---
 
 ## Características principales
 
-- **Dos modos adaptativos (la app oculta los ajustes que no necesitas)**:
+- **Interfaz minimalista Obsidian OLED y selector desplegable de modo**: Estética oscura limpia estilo cockpit con un botón compacto en la barra superior (`Directo ▾` / `Hub Docker ▾`) que adapta automáticamente los ajustes visibles según el modo elegido.
   - **Modo Directo (Sin servidor / Sin Docker)**: Crea una VPN local aislada solo para esta app (`169.254.88.1:8080`, RFC 3927 — compatible con Android 15/16 y el navegador del Tesla sin tocar Maps, Waze ni tus datos móviles). Sin Docker, sin dominio y **0 MB de datos móviles** por tu Hotspot.
   - **Modo Hub Docker (HTTPS + Relay)**: Dominio HTTPS propio, certificado wildcard (`*.l.example.com`) para **0 MB en local**, **respaldo automático por Relay**, **hasta 5 móviles por coche** y ruta sigilo `VIEWER_SECRET_PATH` (`404`).
   - La interfaz adapta automáticamente los ajustes visibles según el modo elegido.
