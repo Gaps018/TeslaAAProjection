@@ -28,7 +28,8 @@ data class H264NalUnit(
     val timestampUs: Long,
     val data: ByteArray,
     val isKeyFrame: Boolean = type == NalUnitType.IDR,
-    val isConfig: Boolean = type == NalUnitType.SPS || type == NalUnitType.PPS
+    val isConfig: Boolean = type == NalUnitType.SPS || type == NalUnitType.PPS,
+    val sequenceId: Long = 0L
 ) {
     /**
      * Wire flag byte for the `/ws/video` binary frame header:

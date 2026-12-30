@@ -1,6 +1,11 @@
 package com.tesla.aaprojection.media
 
+import com.tesla.aaprojection.domain.model.H264NalUnit
 import com.tesla.aaprojection.domain.model.NalUnitType
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -85,5 +90,35 @@ class H264NalParserAndHubTest {
         assertFalse(restoredSnapshot.needsFreshIdr)
         assertEquals(35_332L, restoredSnapshot.currentIdrUnit?.timestampUs)
         assertEquals(2, hub.getBootstrapUnits().size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun streamHub_assignsStrictlyIncreasingSequenceIdsToVideoFrames() = runTest {
+        val hub = H264StreamHub()
+        val configPacket = byteArrayOf(
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xE0.toByte(), 0x1F,
+            0x00, 0x00, 0x00, 0x01, 0x68, 0xCE.toByte(), 0x3C, 0x80.toByte()
+        )
+        val idr1 = byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x65, 0x88.toByte(), 0x84.toByte(), 0x21)
+        val p1 = byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x41, 0x9A.toByte(), 0x22, 0x11)
+        val p2 = byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x41, 0x9A.toByte(), 0x33, 0x22)
+
+        val collected = mutableListOf<H264NalUnit>()
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            hub.nalFlow.collect { collected.add(it) }
+        }
+
+        hub.publishAnnexBBuffer(configPacket, 1_000L)
+        hub.publishAnnexBBuffer(idr1, 2_000L)
+        hub.publishAnnexBBuffer(p1, 35_333L)
+        hub.publishAnnexBBuffer(p2, 68_666L)
+        collectJob.cancel()
+
+        assertEquals(4, collected.size)
+        assertEquals(0L, collected[0].sequenceId)
+        assertEquals(1L, collected[1].sequenceId)
+        assertEquals(2L, collected[2].sequenceId)
+        assertEquals(3L, collected[3].sequenceId)
     }
 }

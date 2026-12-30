@@ -191,7 +191,7 @@ object ProjectionPreferences {
 
         val audioMode = p.getString(KEY_AUDIO_ROUTING_MODE, null)
             ?.let { runCatching { AudioRoutingMode.valueOf(it) }.getOrNull() }
-            ?: AudioRoutingMode.BROWSER_WEBSOCKET
+            ?: AudioRoutingMode.NATIVE_BLUETOOTH
 
         val nightSetting = p.getString(KEY_NIGHT_MODE_SETTING, null)
             ?.let { runCatching { NightModeSetting.valueOf(it) }.getOrNull() }

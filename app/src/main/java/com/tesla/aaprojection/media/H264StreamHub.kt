@@ -32,6 +32,7 @@ class H264StreamHub {
     private var cachedConfigUnit: H264NalUnit? = null
     private var cachedIdrUnit: H264NalUnit? = null
     private var deltaFramesSinceLastIdr: Int = 0
+    private var nextSequenceId: Long = 0L
 
     private val _streamConfig = MutableStateFlow(VideoStreamConfig())
     val streamConfig: StateFlow<VideoStreamConfig> = _streamConfig.asStateFlow()
@@ -87,9 +88,10 @@ class H264StreamHub {
                             }
                             configUpdated = false
                         }
-                        cachedIdrUnit = unit
+                        val idrUnit = unit.copy(sequenceId = ++nextSequenceId)
+                        cachedIdrUnit = idrUnit
                         deltaFramesSinceLastIdr = 0
-                        framesToEmit.add(unit)
+                        framesToEmit.add(idrUnit)
                     }
 
                     NalUnitType.NON_IDR,
@@ -105,7 +107,7 @@ class H264StreamHub {
                         }
                         if (unit.type == NalUnitType.NON_IDR) {
                             deltaFramesSinceLastIdr++
-                            framesToEmit.add(unit)
+                            framesToEmit.add(unit.copy(sequenceId = ++nextSequenceId))
                         }
                     }
                 }
@@ -166,6 +168,7 @@ class H264StreamHub {
             cachedConfigUnit = null
             cachedIdrUnit = null
             deltaFramesSinceLastIdr = 0
+            nextSequenceId = 0L
         }
     }
 

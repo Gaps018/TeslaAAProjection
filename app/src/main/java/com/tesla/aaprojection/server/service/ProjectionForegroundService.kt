@@ -838,24 +838,32 @@ class ProjectionForegroundService : Service() {
     }
 
     private fun buildVideoStreamConfig(state: ProjectionState): VideoStreamConfig {
-        val bitrate = when (state.videoResolution) {
-            VideoResolutionPreset.FHD_1080P -> if (state.targetFps >= 60) 8_000_000 else 6_000_000
-            VideoResolutionPreset.HD_720P -> if (state.targetFps >= 60) 4_000_000 else 3_000_000
+        val effectiveResolution = if (state.isDirectVpnMode &&
+            state.videoResolution == VideoResolutionPreset.FHD_1080P
+        ) {
+            VideoResolutionPreset.HD_720P
+        } else {
+            state.videoResolution
+        }
+        val effectiveFps = if (state.isDirectVpnMode) state.targetFps.coerceAtMost(30) else state.targetFps
+        val bitrate = when (effectiveResolution) {
+            VideoResolutionPreset.FHD_1080P -> if (effectiveFps >= 60) 8_000_000 else 6_000_000
+            VideoResolutionPreset.HD_720P -> if (effectiveFps >= 60) 4_000_000 else 3_000_000
             VideoResolutionPreset.SD_480P -> 2_000_000
         }
         val (marginW, marginH) = ProjectionPreferences.loadLastBrowserViewport(applicationContext)
             ?.let { (vw, vh) ->
                 VideoStreamConfig.computeViewportMargins(
-                    codecWidth = state.videoResolution.width,
-                    codecHeight = state.videoResolution.height,
+                    codecWidth = effectiveResolution.width,
+                    codecHeight = effectiveResolution.height,
                     viewportWidth = vw,
                     viewportHeight = vh
                 )
             } ?: (0 to 0)
         return VideoStreamConfig(
-            width = state.videoResolution.width,
-            height = state.videoResolution.height,
-            fps = state.targetFps,
+            width = effectiveResolution.width,
+            height = effectiveResolution.height,
+            fps = effectiveFps,
             bitrateBps = bitrate,
             dpi = state.displayDpi,
             marginWidth = marginW,

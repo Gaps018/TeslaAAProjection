@@ -99,6 +99,12 @@
     let lastKeyframeRequestMs = 0;
     let webCodecsErrorCount = 0;
 
+    let wasmWorker = null;
+    let wasmWorkerSupported = typeof Worker === "function";
+    let wasmWorkerInitFailed = false;
+    let wasmLatestFrame = null;
+    let wasmRenderRafId = 0;
+
     let wasmModulePromise = null;
     let wasmModule = null;
     let wasmDecoder = null;
@@ -855,6 +861,8 @@
                     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 
                     let lastCropKey = "";
+                    let allocFw = 0;
+                    let allocFh = 0;
                     const uvArray = new Float32Array(8);
 
                     return {
@@ -910,17 +918,38 @@
                             }
 
                             const bytes = picture.bytes;
-                            gl.activeTexture(gl.TEXTURE0);
-                            gl.bindTexture(gl.TEXTURE_2D, texY);
-                            gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, fw, fh, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, bytes.subarray(0, yLen));
+                            const needsAlloc = fw !== allocFw || fh !== allocFh;
+                            const ySlice = bytes.subarray(0, yLen);
+                            const uSlice = bytes.subarray(yLen, yLen + cLen);
+                            const vSlice = bytes.subarray(yLen + cLen, yLen + cLen * 2);
 
-                            gl.activeTexture(gl.TEXTURE1);
-                            gl.bindTexture(gl.TEXTURE_2D, texU);
-                            gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, cw, ch, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, bytes.subarray(yLen, yLen + cLen));
+                            if (needsAlloc) {
+                                allocFw = fw;
+                                allocFh = fh;
+                                gl.activeTexture(gl.TEXTURE0);
+                                gl.bindTexture(gl.TEXTURE_2D, texY);
+                                gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, fw, fh, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, ySlice);
 
-                            gl.activeTexture(gl.TEXTURE2);
-                            gl.bindTexture(gl.TEXTURE_2D, texV);
-                            gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, cw, ch, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, bytes.subarray(yLen + cLen, yLen + cLen * 2));
+                                gl.activeTexture(gl.TEXTURE1);
+                                gl.bindTexture(gl.TEXTURE_2D, texU);
+                                gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, cw, ch, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, uSlice);
+
+                                gl.activeTexture(gl.TEXTURE2);
+                                gl.bindTexture(gl.TEXTURE_2D, texV);
+                                gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, cw, ch, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, vSlice);
+                            } else {
+                                gl.activeTexture(gl.TEXTURE0);
+                                gl.bindTexture(gl.TEXTURE_2D, texY);
+                                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, fw, fh, gl.LUMINANCE, gl.UNSIGNED_BYTE, ySlice);
+
+                                gl.activeTexture(gl.TEXTURE1);
+                                gl.bindTexture(gl.TEXTURE_2D, texU);
+                                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cw, ch, gl.LUMINANCE, gl.UNSIGNED_BYTE, uSlice);
+
+                                gl.activeTexture(gl.TEXTURE2);
+                                gl.bindTexture(gl.TEXTURE_2D, texV);
+                                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cw, ch, gl.LUMINANCE, gl.UNSIGNED_BYTE, vSlice);
+                            }
 
                             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
                             return true;
@@ -1010,7 +1039,110 @@
         };
     }
 
+    function scheduleWasmFrameRender() {
+        if (wasmRenderRafId) return;
+        wasmRenderRafId = requestAnimationFrame(() => {
+            wasmRenderRafId = 0;
+            const frame = wasmLatestFrame;
+            wasmLatestFrame = null;
+            if (frame && activeEngineMode === "wasm") {
+                drawWasmPicture({ info: frame.info, bytes: frame.bytes });
+            }
+            if (wasmWorker) {
+                wasmWorker.postMessage({ type: "ready" });
+            }
+        });
+    }
+
+    function ensureWasmWorker() {
+        if (!wasmWorkerSupported || wasmWorkerInitFailed) return null;
+        if (wasmWorker) return wasmWorker;
+        if (!wasmRenderer && wasmCanvas) {
+            wasmRenderer = createWasmYuvRenderer(wasmCanvas);
+            if (!wasmRenderer) {
+                wasmWorkerInitFailed = true;
+                return null;
+            }
+        }
+        try {
+            const w = new Worker("/wasm-decoder-worker.js", { type: "module" });
+            w.onmessage = (event) => {
+                if (wasmWorker !== w) return;
+                const msg = event.data;
+                if (!msg || !msg.type) return;
+                if (msg.type === "frame") {
+                    wasmLatestFrame = { info: msg.info, bytes: new Uint8Array(msg.buffer) };
+                    scheduleWasmFrameRender();
+                } else if (msg.type === "keyframe_ok") {
+                    wasmHasReceivedKeyframe = true;
+                    setWaitingForKeyframe(false);
+                    if (keyframeWatchdogTimer) {
+                        clearTimeout(keyframeWatchdogTimer);
+                        keyframeWatchdogTimer = null;
+                    }
+                } else if (msg.type === "dropped") {
+                    droppedFramesTotal++;
+                } else if (msg.type === "need_keyframe") {
+                    wasmHasReceivedKeyframe = false;
+                    setWaitingForKeyframe(true);
+                    requestKeyframeThrottled(KEYFRAME_RETRY_INTERVAL_MS);
+                } else if (msg.type === "unsupported") {
+                    if (activeEngineMode === "wasm") {
+                        switchToMseFallback("Perfil H.264 no compatible con WASM · usando MSE...", true);
+                    }
+                } else if (msg.type === "init_error") {
+                    console.warn("WASM worker init failed, falling back to inline WASM:", msg.message);
+                    disposeWasmWorker();
+                    wasmWorkerInitFailed = true;
+                    if (activeEngineMode === "wasm") {
+                        ensureWasmDecoderReady().then((ok) => {
+                            if (!ok && activeEngineMode === "wasm") {
+                                switchToMseFallback("Fallback automático a JMuxer MSE...", true);
+                            }
+                        });
+                    }
+                }
+            };
+            w.onerror = (err) => {
+                console.warn("WASM worker error, falling back to inline WASM:", err);
+                disposeWasmWorker();
+                wasmWorkerInitFailed = true;
+            };
+            wasmWorker = w;
+            if (cachedConfigBytes) {
+                const cfgCopy = cachedConfigBytes.slice();
+                w.postMessage({ type: "config", buffer: cfgCopy.buffer }, [cfgCopy.buffer]);
+            }
+            return w;
+        } catch (err) {
+            console.warn("Module Worker unavailable, falling back to inline WASM:", err);
+            wasmWorkerInitFailed = true;
+            return null;
+        }
+    }
+
+    function disposeWasmWorker() {
+        if (wasmRenderRafId) {
+            cancelAnimationFrame(wasmRenderRafId);
+            wasmRenderRafId = 0;
+        }
+        wasmLatestFrame = null;
+        if (wasmWorker) {
+            try { wasmWorker.postMessage({ type: "dispose" }); } catch (_) {}
+            try { wasmWorker.terminate(); } catch (_) {}
+            wasmWorker = null;
+        }
+    }
+
     function resetWasmDecoder() {
+        if (wasmRenderRafId) {
+            cancelAnimationFrame(wasmRenderRafId);
+            wasmRenderRafId = 0;
+        }
+        wasmLatestFrame = null;
+        if (wasmWorker) {
+            wasmWorker.postMessage({ type: "reset" });
+        }
         if (wasmDecoder) {
             try {
                 wasmDecoder.delete();
@@ -1130,9 +1262,20 @@
                 streamInfo.codec = parsedCodec;
                 updateHudMetadata();
             }
-            if (wasmReady && wasmDecoder) {
+            const worker = ensureWasmWorker();
+            if (worker) {
+                const cfgCopy = cachedConfigBytes.slice();
+                worker.postMessage({ type: "config", buffer: cfgCopy.buffer }, [cfgCopy.buffer]);
+            } else if (wasmReady && wasmDecoder) {
                 feedBytesToWasmDecoder(cachedConfigBytes);
             }
+            return;
+        }
+
+        const worker = ensureWasmWorker();
+        if (worker) {
+            const copy = nalPayload.slice();
+            worker.postMessage({ type: "nal", flags, buffer: copy.buffer }, [copy.buffer]);
             return;
         }
 
@@ -1207,6 +1350,11 @@
         setWaitingForKeyframe(true);
         updateHudMetadata();
         if (reason) showBanner(reason);
+        const worker = ensureWasmWorker();
+        if (worker) {
+            requestKeyframeThrottled();
+            return;
+        }
         const ok = await ensureWasmDecoderReady();
         if (!ok) {
             await switchToMseFallback("Fallback automático a JMuxer MSE...", true);
@@ -2275,7 +2423,7 @@
             if (activeEngineMode === "webcodecs") {
                 resetWebCodecsDecoder();
             } else if (activeEngineMode === "wasm") {
-                wasmHasReceivedKeyframe = false;
+                resetWasmDecoder();
                 setWaitingForKeyframe(true);
             } else {
                 mseHasReceivedKeyframe = false;
@@ -2513,6 +2661,14 @@
         try { if (prevInput) prevInput.close(); } catch (_) {}
         touchSlotById.clear();
         resetWebCodecsDecoder();
+        if (wasmRenderRafId) {
+            cancelAnimationFrame(wasmRenderRafId);
+            wasmRenderRafId = 0;
+        }
+        wasmLatestFrame = null;
+        if (wasmWorker) {
+            wasmWorker.postMessage({ type: "reset" });
+        }
         wasmHasReceivedKeyframe = false;
         hasRenderedWasmFrame = false;
         wasmPendingQueue = [];
@@ -2823,6 +2979,7 @@
             try { if (wsAudio) wsAudio.close(); } catch (_) {}
             try { if (wsInput) wsInput.close(); } catch (_) {}
             resetWebCodecsDecoder();
+            disposeWasmWorker();
             if (wasmDecoder) {
                 try { wasmDecoder.delete(); } catch (_) {}
                 wasmDecoder = null;

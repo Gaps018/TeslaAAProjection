@@ -1698,32 +1698,44 @@ private fun DisplayAndAudioCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    VideoResolutionPreset.entries.forEach { preset ->
+                    val availablePresets = if (state.isDirectVpnMode) {
+                        listOf(VideoResolutionPreset.SD_480P, VideoResolutionPreset.HD_720P)
+                    } else {
+                        VideoResolutionPreset.entries
+                    }
+                    val activePreset = if (state.isDirectVpnMode && state.videoResolution == VideoResolutionPreset.FHD_1080P) {
+                        VideoResolutionPreset.HD_720P
+                    } else {
+                        state.videoResolution
+                    }
+                    availablePresets.forEach { preset ->
                         TeslaCompactChip(
                             label = preset.label,
-                            selected = state.videoResolution == preset,
+                            selected = activePreset == preset,
                             onClick = { onSelectResolution(preset) }
                         )
                     }
                 }
+                if (state.isDirectVpnMode) {
+                    Text(
+                        text = "Modo Directo (WASM): 30 FPS máx. · Usa 480p si notas lag",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TeslaSemanticColors.textMuted
+                    )
+                }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Fluidez",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TeslaSemanticColors.textSecondary
-                )
-                TeslaSegmentedSelector(
-                    options = fpsOptions,
-                    selected = state.targetFps,
-                    onSelect = onSelectFps
-                )
-                if (state.isDirectVpnMode && state.targetFps >= 60) {
+            if (!state.isDirectVpnMode) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "30 FPS recomendado en Modo Directo (WASM)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TeslaSemanticColors.warning
+                        text = "Fluidez",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TeslaSemanticColors.textSecondary
+                    )
+                    TeslaSegmentedSelector(
+                        options = fpsOptions,
+                        selected = state.targetFps,
+                        onSelect = onSelectFps
                     )
                 }
             }

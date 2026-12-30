@@ -44,6 +44,7 @@ import io.ktor.websocket.readBytes
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -296,6 +297,9 @@ class KtorProjectionServer(
             get("/h264bsd.wasm") {
                 serveWebAsset(call, "web/h264bsd.wasm", ContentType("application", "wasm"))
             }
+            get("/wasm-decoder-worker.js") {
+                serveWebAsset(call, "web/wasm-decoder-worker.js", ContentType.Application.JavaScript)
+            }
             get("/api/health") {
                 call.respondText("ok", ContentType.Text.Plain, HttpStatusCode.OK)
             }
@@ -362,41 +366,84 @@ class KtorProjectionServer(
                                     send(Frame.Text(wireJson.encodeToString(updatedInfo)))
                                 }
                         }
-                        val sendJob = launch {
+                        val sendQueue = Channel<H264NalUnit>(capacity = 10)
+                        val writerJob = launch {
+                            for (unit in sendQueue) {
+                                send(Frame.Binary(true, WireProtocol.encodeVideoFrame(unit)))
+                            }
+                        }
+                        val collectJob = launch {
                             var waitForIdr = true
+                            var lastEnqueuedSeq = 0L
                             streamHub.nalFlow
                                 .onSubscription {
                                     // Subscribe before reading bootstrap / requesting sync so fresh IDRs cannot be missed.
                                     val snapshot = streamHub.getBootstrapSnapshot()
                                     snapshot.configUnit?.let { cfgUnit ->
-                                        send(Frame.Binary(true, WireProtocol.encodeVideoFrame(cfgUnit)))
+                                        sendQueue.trySend(cfgUnit)
                                     }
                                     val validIdr = snapshot.currentIdrUnit
                                     if (validIdr != null) {
-                                        send(Frame.Binary(true, WireProtocol.encodeVideoFrame(validIdr)))
+                                        lastEnqueuedSeq = validIdr.sequenceId
                                         waitForIdr = false
+                                        sendQueue.trySend(validIdr)
                                     } else {
                                         waitForIdr = true
+                                        lastEnqueuedSeq = 0L
                                         activeVideoSource.get().requestSyncFrame()
                                     }
                                 }
                                 .collect { nalUnit ->
+                                    if (nalUnit.isConfig) {
+                                        sendQueue.trySend(nalUnit)
+                                        return@collect
+                                    }
                                     if (waitForIdr) {
-                                        if (nalUnit.isConfig) {
-                                            send(Frame.Binary(true, WireProtocol.encodeVideoFrame(nalUnit)))
-                                        } else if (nalUnit.isKeyFrame) {
+                                        if (nalUnit.isKeyFrame) {
                                             waitForIdr = false
-                                            send(Frame.Binary(true, WireProtocol.encodeVideoFrame(nalUnit)))
+                                            lastEnqueuedSeq = nalUnit.sequenceId
+                                            if (sendQueue.trySend(nalUnit).isFailure) {
+                                                while (sendQueue.tryReceive().isSuccess) Unit
+                                                sendQueue.trySend(nalUnit)
+                                            }
                                         }
                                         return@collect
                                     }
-                                    send(Frame.Binary(true, WireProtocol.encodeVideoFrame(nalUnit)))
+                                    val seqGap = lastEnqueuedSeq > 0L &&
+                                        nalUnit.sequenceId > 0L &&
+                                        nalUnit.sequenceId != lastEnqueuedSeq + 1L
+                                    if (seqGap && !nalUnit.isKeyFrame) {
+                                        // Upstream dropped a delta frame: drop remaining queued deltas and wait for a fresh IDR.
+                                        while (sendQueue.tryReceive().isSuccess) Unit
+                                        waitForIdr = true
+                                        lastEnqueuedSeq = 0L
+                                        activeVideoSource.get().requestSyncFrame()
+                                        return@collect
+                                    }
+                                    if (sendQueue.trySend(nalUnit).isFailure) {
+                                        // Client TCP send is backed up: shed stale GOP cleanly to bound latency < ~300ms.
+                                        while (sendQueue.tryReceive().isSuccess) Unit
+                                        if (nalUnit.isKeyFrame) {
+                                            lastEnqueuedSeq = nalUnit.sequenceId
+                                            sendQueue.trySend(nalUnit)
+                                        } else {
+                                            waitForIdr = true
+                                            lastEnqueuedSeq = 0L
+                                            activeVideoSource.get().requestSyncFrame()
+                                        }
+                                        return@collect
+                                    }
+                                    if (nalUnit.sequenceId > 0L) {
+                                        lastEnqueuedSeq = nalUnit.sequenceId
+                                    }
                                 }
                         }
                         for (frame in incoming) {
                             // Drain incoming frames so Ktor detects socket close immediately even while VFR video is idle.
                         }
-                        sendJob.cancel()
+                        collectJob.cancel()
+                        sendQueue.close()
+                        writerJob.cancel()
                         configJob.cancel()
                     }
                 } catch (_: CancellationException) {
