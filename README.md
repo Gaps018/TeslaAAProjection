@@ -6,7 +6,7 @@
 
 Project **Android Auto** directly onto your **Tesla** in-car browser — **no root required** — using a **hybrid Local-First (0 MB cellular data over Wi-Fi Hotspot)** architecture with automatic **Self-Hosted Relay** fallback.
 
-> Created and maintained by **Gaps018** (`v1.8.1`) under the **GNU General Public License v3.0** ([LICENSE](LICENSE)).
+> Created and maintained by **Gaps018** (`v1.8.2`) under the **GNU General Public License v3.0** ([LICENSE](LICENSE)).
 
 ---
 

@@ -6,7 +6,7 @@
 
 Proyecta **Android Auto** directamente en el navegador de tu **Tesla** — **sin necesidad de root** — usando una arquitectura **híbrida Local-First (0 MB de datos móviles por Hotspot Wi-Fi)** con respaldo automático por **Hub Relay autohospedado**.
 
-> Creado y mantenido por **Gaps018** (`v1.8.1`) bajo licencia **GNU General Public License v3.0** ([LICENSE](LICENSE)).
+> Creado y mantenido por **Gaps018** (`v1.8.2`) bajo licencia **GNU General Public License v3.0** ([LICENSE](LICENSE)).
 
 ---
 

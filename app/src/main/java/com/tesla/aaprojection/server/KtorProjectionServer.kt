@@ -335,6 +335,7 @@ class KtorProjectionServer(
             webSocket("/ws/video") {
                 videoClients.incrementAndGet()
                 notifyClientCounts()
+                var isPacedClient = false
                 try {
                     val cfg = streamHub.streamConfig.value
                     val info = StreamInfoMessage(
@@ -439,7 +440,21 @@ class KtorProjectionServer(
                                 }
                         }
                         for (frame in incoming) {
-                            // Drain incoming frames so Ktor detects socket close immediately even while VFR video is idle.
+                            if (frame is Frame.Text) {
+                                when (frame.readText()) {
+                                    "p1" -> if (!isPacedClient) {
+                                        isPacedClient = true
+                                        streamHub.registerPacedClient()
+                                    }
+                                    "p0" -> if (isPacedClient) {
+                                        isPacedClient = false
+                                        streamHub.unregisterPacedClient()
+                                    }
+                                    "a" -> if (isPacedClient) {
+                                        streamHub.onPacedClientDecodedFrame()
+                                    }
+                                }
+                            }
                         }
                         collectJob.cancel()
                         sendQueue.close()
@@ -451,6 +466,9 @@ class KtorProjectionServer(
                 } catch (_: Throwable) {
                     // Closed client socket or network reset.
                 } finally {
+                    if (isPacedClient) {
+                        streamHub.unregisterPacedClient()
+                    }
                     videoClients.updateAndGet { (it - 1).coerceAtLeast(0) }
                     notifyClientCounts()
                 }

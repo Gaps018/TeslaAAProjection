@@ -104,6 +104,8 @@
     let wasmWorkerInitFailed = false;
     let wasmLatestFrame = null;
     let wasmRenderRafId = 0;
+    let wasmInFlightNals = 0;
+    let wasmWaitForIdrMain = false;
 
     let wasmModulePromise = null;
     let wasmModule = null;
@@ -511,7 +513,7 @@
         badgeEngineEl.textContent = activeEngineMode === "webcodecs"
             ? "WebCodecs HW"
             : activeEngineMode === "wasm"
-              ? "WASM Canvas"
+              ? (wasmWorker ? "WASM Worker" : "WASM Inline")
               : "JMuxer MSE";
         const isRawIpv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(location.hostname);
         btnSwitchEngine.textContent = activeEngineMode === "webcodecs"
@@ -1039,17 +1041,43 @@
         };
     }
 
+    function sendVideoPacingMode(enabled) {
+        if (!wsVideo || wsVideo.readyState !== WebSocket.OPEN) return;
+        if (activeTransport !== "direct") return;
+        try {
+            wsVideo.send(enabled ? "p1" : "p0");
+        } catch (_) {}
+    }
+
+    function sendVideoDecodeAck() {
+        if (!wsVideo || wsVideo.readyState !== WebSocket.OPEN) return;
+        if (activeEngineMode !== "wasm" || activeTransport !== "direct") return;
+        try {
+            wsVideo.send("a");
+        } catch (_) {}
+    }
+
     function scheduleWasmFrameRender() {
         if (wasmRenderRafId) return;
         wasmRenderRafId = requestAnimationFrame(() => {
             wasmRenderRafId = 0;
             const frame = wasmLatestFrame;
             wasmLatestFrame = null;
-            if (frame && activeEngineMode === "wasm") {
-                drawWasmPicture({ info: frame.info, bytes: frame.bytes });
+            let recycleBuf = null;
+            if (frame) {
+                if (activeEngineMode === "wasm") {
+                    drawWasmPicture({ info: frame.info, bytes: frame.bytes });
+                }
+                if (frame.bytes && frame.bytes.buffer && frame.bytes.buffer.byteLength > 0) {
+                    recycleBuf = frame.bytes.buffer;
+                }
             }
             if (wasmWorker) {
-                wasmWorker.postMessage({ type: "ready" });
+                if (recycleBuf) {
+                    wasmWorker.postMessage({ type: "ready", buffer: recycleBuf }, [recycleBuf]);
+                } else {
+                    wasmWorker.postMessage({ type: "ready" });
+                }
             }
         });
     }
@@ -1073,8 +1101,12 @@
                 if (msg.type === "frame") {
                     wasmLatestFrame = { info: msg.info, bytes: new Uint8Array(msg.buffer) };
                     scheduleWasmFrameRender();
+                } else if (msg.type === "nal_done") {
+                    wasmInFlightNals = Math.max(0, wasmInFlightNals - 1);
+                    sendVideoDecodeAck();
                 } else if (msg.type === "keyframe_ok") {
                     wasmHasReceivedKeyframe = true;
+                    wasmWaitForIdrMain = false;
                     setWaitingForKeyframe(false);
                     if (keyframeWatchdogTimer) {
                         clearTimeout(keyframeWatchdogTimer);
@@ -1084,6 +1116,7 @@
                     droppedFramesTotal++;
                 } else if (msg.type === "need_keyframe") {
                     wasmHasReceivedKeyframe = false;
+                    wasmWaitForIdrMain = true;
                     setWaitingForKeyframe(true);
                     requestKeyframeThrottled(KEYFRAME_RETRY_INTERVAL_MS);
                 } else if (msg.type === "unsupported") {
@@ -1094,6 +1127,7 @@
                     console.warn("WASM worker init failed, falling back to inline WASM:", msg.message);
                     disposeWasmWorker();
                     wasmWorkerInitFailed = true;
+                    updateHudMetadata();
                     if (activeEngineMode === "wasm") {
                         ensureWasmDecoderReady().then((ok) => {
                             if (!ok && activeEngineMode === "wasm") {
@@ -1107,8 +1141,12 @@
                 console.warn("WASM worker error, falling back to inline WASM:", err);
                 disposeWasmWorker();
                 wasmWorkerInitFailed = true;
+                updateHudMetadata();
             };
             wasmWorker = w;
+            wasmInFlightNals = 0;
+            wasmWaitForIdrMain = false;
+            updateHudMetadata();
             if (cachedConfigBytes) {
                 const cfgCopy = cachedConfigBytes.slice();
                 w.postMessage({ type: "config", buffer: cfgCopy.buffer }, [cfgCopy.buffer]);
@@ -1117,6 +1155,7 @@
         } catch (err) {
             console.warn("Module Worker unavailable, falling back to inline WASM:", err);
             wasmWorkerInitFailed = true;
+            updateHudMetadata();
             return null;
         }
     }
@@ -1127,6 +1166,8 @@
             wasmRenderRafId = 0;
         }
         wasmLatestFrame = null;
+        wasmInFlightNals = 0;
+        wasmWaitForIdrMain = false;
         if (wasmWorker) {
             try { wasmWorker.postMessage({ type: "dispose" }); } catch (_) {}
             try { wasmWorker.terminate(); } catch (_) {}
@@ -1140,6 +1181,8 @@
             wasmRenderRafId = 0;
         }
         wasmLatestFrame = null;
+        wasmInFlightNals = 0;
+        wasmWaitForIdrMain = false;
         if (wasmWorker) {
             wasmWorker.postMessage({ type: "reset" });
         }
@@ -1274,6 +1317,18 @@
 
         const worker = ensureWasmWorker();
         if (worker) {
+            // Gate IPC mailbox depth strictly on the main thread so slow CPUs never accumulate lag in Worker inbox.
+            if (!isKey && (wasmWaitForIdrMain || wasmInFlightNals >= 3)) {
+                droppedFramesTotal++;
+                wasmWaitForIdrMain = true;
+                requestKeyframeThrottled(KEYFRAME_RETRY_INTERVAL_MS);
+                sendVideoDecodeAck();
+                return;
+            }
+            if (isKey) {
+                wasmWaitForIdrMain = false;
+            }
+            wasmInFlightNals++;
             const copy = nalPayload.slice();
             worker.postMessage({ type: "nal", flags, buffer: copy.buffer }, [copy.buffer]);
             return;
@@ -1298,6 +1353,7 @@
         if (!isKey && !wasmHasReceivedKeyframe) {
             droppedFramesTotal++;
             requestKeyframeThrottled(KEYFRAME_RETRY_INTERVAL_MS);
+            sendVideoDecodeAck();
             return;
         }
 
@@ -1306,6 +1362,7 @@
             if (!startsWithSpsNal(nalPayload)) {
                 if (!cachedConfigBytes) {
                     requestKeyframeThrottled(KEYFRAME_RETRY_INTERVAL_MS);
+                    sendVideoDecodeAck();
                     return;
                 }
                 chunkBytes = concatUint8Arrays(cachedConfigBytes, nalPayload);
@@ -1319,6 +1376,7 @@
         }
 
         feedBytesToWasmDecoder(chunkBytes);
+        sendVideoDecodeAck();
 
         if (!hasRenderedWasmFrame && wasmErrorCount >= 8 && activeEngineMode === "wasm") {
             console.warn("WASM decoder failed on current stream profile, switching to MSE");
@@ -1350,6 +1408,7 @@
         setWaitingForKeyframe(true);
         updateHudMetadata();
         if (reason) showBanner(reason);
+        sendVideoPacingMode(true);
         const worker = ensureWasmWorker();
         if (worker) {
             requestKeyframeThrottled();
@@ -1486,6 +1545,7 @@
     async function switchToMseFallback(reason, force = false) {
         if (!force && activeEngineMode === "mse") return;
         activeEngineMode = "mse";
+        sendVideoPacingMode(false);
         resetWebCodecsDecoder();
         wasmHasReceivedKeyframe = false;
         hasRenderedWasmFrame = false;
@@ -1515,6 +1575,7 @@
             return;
         }
         activeEngineMode = "webcodecs";
+        sendVideoPacingMode(false);
         webCodecsErrorCount = 0;
         if (jmuxerInstance) {
             try {
@@ -1574,7 +1635,10 @@
             setWaitingForKeyframe(true);
             hasReceivedKeyframe = false;
             wasmHasReceivedKeyframe = false;
+            wasmInFlightNals = 0;
+            wasmWaitForIdrMain = false;
             mseHasReceivedKeyframe = false;
+            sendVideoPacingMode(activeEngineMode === "wasm");
             keyframeWatchdogTimer = setTimeout(() => {
                 keyframeWatchdogTimer = null;
                 const gotKey = activeEngineMode === "webcodecs"

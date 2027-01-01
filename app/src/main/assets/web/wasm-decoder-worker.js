@@ -13,14 +13,14 @@ let waitForIdr = true;
 let hasDecodedAnyFrame = false;
 let errorCount = 0;
 
-// Bounded decode queue prevents multi-second latency buildup on slow CPUs (e.g. Tesla MCU2).
 const MAX_PENDING_DELTAS = 10;
 let pendingQueue = [];
 let processing = false;
 
-// Single-slot frame handoff: DPB always decodes every P-frame in order, while UI only paints the newest frame.
+// Single-slot frame handoff + zero-GC YUV ArrayBuffer recycling with main thread.
 let mainReadyForFrame = true;
 let pendingPicture = null;
+let recycledBuffer = null;
 
 function startsWithSpsNal(annexB) {
     if (annexB.length >= 5 && annexB[0] === 0 && annexB[1] === 0 && annexB[2] === 0 && annexB[3] === 1) {
@@ -39,6 +39,18 @@ function concatUint8Arrays(first, second) {
     return out;
 }
 
+function acquireOutputBuffer(byteLength) {
+    if (recycledBuffer && recycledBuffer.byteLength === byteLength) {
+        const reused = recycledBuffer;
+        recycledBuffer = null;
+        return new Uint8Array(reused);
+    }
+    if (pendingPicture && pendingPicture.bytes && pendingPicture.bytes.byteLength === byteLength) {
+        return pendingPicture.bytes;
+    }
+    return new Uint8Array(byteLength);
+}
+
 function copyPictureForTransfer(picture) {
     if (!picture || !picture.bytes || !picture.info) return null;
     const info = picture.info;
@@ -51,7 +63,7 @@ function copyPictureForTransfer(picture) {
           }
         : null;
     // IMPORTANT: h264bsd reuses internal WASM heap memory on next decode(); copy strictly into a standalone ArrayBuffer.
-    const copiedBytes = new Uint8Array(picture.bytes.length);
+    const copiedBytes = acquireOutputBuffer(picture.bytes.length);
     copiedBytes.set(picture.bytes);
     return {
         info: {
@@ -220,6 +232,9 @@ self.onmessage = async (event) => {
     if (!msg || !msg.type) return;
 
     if (msg.type === "ready") {
+        if (msg.buffer && msg.buffer.byteLength > 0) {
+            recycledBuffer = msg.buffer;
+        }
         mainReadyForFrame = true;
         flushLatestPictureToMain();
         return;
@@ -241,6 +256,7 @@ self.onmessage = async (event) => {
     if (msg.type === "dispose") {
         pendingQueue = [];
         pendingPicture = null;
+        recycledBuffer = null;
         if (decoder) {
             try {
                 decoder.delete();
@@ -251,33 +267,36 @@ self.onmessage = async (event) => {
     }
 
     if (msg.type === "nal") {
-        if (initFailed) return;
-        const isKey = (msg.flags & FLAG_KEYFRAME) !== 0;
-        const bytes = new Uint8Array(msg.buffer);
+        try {
+            if (initFailed) return;
+            const isKey = (msg.flags & FLAG_KEYFRAME) !== 0;
+            const bytes = new Uint8Array(msg.buffer);
 
-        if (isKey) {
-            // Keyframe always starts a clean GOP: discard any stale queued frames before it.
-            pendingQueue = [{ flags: msg.flags, bytes }];
-        } else {
-            if (waitForIdr) {
-                self.postMessage({ type: "dropped" });
-                self.postMessage({ type: "need_keyframe" });
-                return;
+            if (isKey) {
+                pendingQueue = [{ flags: msg.flags, bytes }];
+            } else {
+                if (waitForIdr) {
+                    self.postMessage({ type: "dropped" });
+                    self.postMessage({ type: "need_keyframe" });
+                    return;
+                }
+                if (pendingQueue.length >= MAX_PENDING_DELTAS) {
+                    pendingQueue = [];
+                    waitForIdr = true;
+                    self.postMessage({ type: "dropped" });
+                    self.postMessage({ type: "need_keyframe" });
+                    return;
+                }
+                pendingQueue.push({ flags: msg.flags, bytes });
             }
-            if (pendingQueue.length >= MAX_PENDING_DELTAS) {
-                // Shed stale deltas to cut latency immediately and request a clean IDR.
-                pendingQueue = [];
-                waitForIdr = true;
-                self.postMessage({ type: "dropped" });
-                self.postMessage({ type: "need_keyframe" });
-                return;
-            }
-            pendingQueue.push({ flags: msg.flags, bytes });
-        }
 
-        if (!ready) {
-            await initPromise;
+            if (!ready) {
+                await initPromise;
+            }
+            drainQueue();
+        } finally {
+            // Always signal completion so main thread tracks true Worker IPC mailbox depth and paces AA MEDIA_ACK.
+            self.postMessage({ type: "nal_done" });
         }
-        drainQueue();
     }
 };

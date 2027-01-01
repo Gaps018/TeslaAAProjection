@@ -208,6 +208,7 @@ class AapLoopbackSession(
         }
 
         encryptedChannelReady = false
+        streamHub.releasePacingWaiters()
         runCatching { activeSocket?.close() }
         activeSocket = null
         activeOutput = null
@@ -795,6 +796,7 @@ class AapLoopbackSession(
                 val timestampUs = ByteBuffer.wrap(body, 0, 8).order(ByteOrder.BIG_ENDIAN).long
                 val h264AnnexB = body.copyOfRange(8, body.size)
                 streamHub.publishAnnexBBuffer(h264AnnexB, timestampUs)
+                streamHub.awaitVideoAckSlot(timeoutMs = 150L)
                 sendEncrypted(
                     channelId,
                     AapProtobufWire.buildVideoAckIndication(activeVideoSessionId.get(), ackCount = 1)
@@ -813,6 +815,7 @@ class AapLoopbackSession(
                 }
                 val timestampUs = System.nanoTime() / 1000L
                 streamHub.publishAnnexBBuffer(body, timestampUs)
+                streamHub.awaitVideoAckSlot(timeoutMs = 150L)
                 sendEncrypted(
                     channelId,
                     AapProtobufWire.buildVideoAckIndication(activeVideoSessionId.get(), ackCount = 1)

@@ -34,6 +34,11 @@ class H264StreamHub {
     private var deltaFramesSinceLastIdr: Int = 0
     private var nextSequenceId: Long = 0L
 
+    private val pacerLock = Object()
+    private var pacedClients: Int = 0
+    private var pacedInFlight: Int = 0
+    private val maxPacedInFlight: Int = 2
+
     private val _streamConfig = MutableStateFlow(VideoStreamConfig())
     val streamConfig: StateFlow<VideoStreamConfig> = _streamConfig.asStateFlow()
 
@@ -161,6 +166,67 @@ class H264StreamHub {
         }
     }
 
+    fun registerPacedClient() {
+        synchronized(pacerLock) {
+            pacedClients++
+            pacedInFlight = 0
+            pacerLock.notifyAll()
+        }
+    }
+
+    fun unregisterPacedClient() {
+        synchronized(pacerLock) {
+            pacedClients = (pacedClients - 1).coerceAtLeast(0)
+            if (pacedClients == 0) {
+                pacedInFlight = 0
+            }
+            pacerLock.notifyAll()
+        }
+    }
+
+    fun onPacedClientDecodedFrame() {
+        synchronized(pacerLock) {
+            pacedInFlight = (pacedInFlight - 1).coerceAtLeast(0)
+            pacerLock.notifyAll()
+        }
+    }
+
+    /**
+     * Paces Android Auto's `MEDIA_ACK` cadence when a software-decoded (`WASM`) browser client
+     * is connected so it never floods TCP/Worker queues faster than the car CPU can decode.
+     * Returns immediately when zero paced clients are connected (e.g. HTTPS WebCodecs HW mode).
+     */
+    fun awaitVideoAckSlot(timeoutMs: Long = 150L) {
+        synchronized(pacerLock) {
+            if (pacedClients <= 0) return
+            pacedInFlight++
+            if (pacedInFlight <= maxPacedInFlight) return
+            val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
+            while (pacedClients > 0 && pacedInFlight > maxPacedInFlight) {
+                val remainingNs = deadlineNs - System.nanoTime()
+                if (remainingNs <= 0L) {
+                    pacedInFlight = maxPacedInFlight
+                    break
+                }
+                val waitMs = remainingNs / 1_000_000L
+                val waitNs = (remainingNs % 1_000_000L).toInt()
+                try {
+                    pacerLock.wait(waitMs, waitNs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+        }
+    }
+
+    fun releasePacingWaiters() {
+        synchronized(pacerLock) {
+            pacedInFlight = 0
+            pacerLock.notifyAll()
+        }
+    }
+
     fun clear() {
         synchronized(lock) {
             cachedSps = null
@@ -170,6 +236,7 @@ class H264StreamHub {
             deltaFramesSinceLastIdr = 0
             nextSequenceId = 0L
         }
+        releasePacingWaiters()
     }
 
     private fun buildCombinedConfigLocked(timestampUs: Long): H264NalUnit? {

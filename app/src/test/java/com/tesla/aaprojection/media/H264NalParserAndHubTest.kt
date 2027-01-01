@@ -121,4 +121,47 @@ class H264NalParserAndHubTest {
         assertEquals(2L, collected[2].sequenceId)
         assertEquals(3L, collected[3].sequenceId)
     }
+
+    @Test
+    fun streamHub_pacingWaitsOnlyWhenPacedClientConnectedAndUnblocksOnAck() {
+        val hub = H264StreamHub()
+
+        // No paced clients: immediate return
+        val unpacedStart = System.currentTimeMillis()
+        hub.awaitVideoAckSlot(timeoutMs = 150L)
+        hub.awaitVideoAckSlot(timeoutMs = 150L)
+        hub.awaitVideoAckSlot(timeoutMs = 150L)
+        assertTrue(System.currentTimeMillis() - unpacedStart < 50L)
+
+        // One paced client: first 2 frames pass immediately, 3rd blocks until ACK
+        hub.registerPacedClient()
+        val fastStart = System.currentTimeMillis()
+        hub.awaitVideoAckSlot(timeoutMs = 150L)
+        hub.awaitVideoAckSlot(timeoutMs = 150L)
+        assertTrue(System.currentTimeMillis() - fastStart < 50L)
+
+        val ackThread = Thread {
+            Thread.sleep(40L)
+            hub.onPacedClientDecodedFrame()
+        }
+        val waitStart = System.currentTimeMillis()
+        ackThread.start()
+        hub.awaitVideoAckSlot(timeoutMs = 200L)
+        val waitedMs = System.currentTimeMillis() - waitStart
+        ackThread.join()
+        assertTrue("Expected wait >= 25ms, got $waitedMs", waitedMs >= 25L)
+        assertTrue("Expected wake before timeout (200ms), got $waitedMs", waitedMs < 180L)
+
+        // Without ACK, timeout bounds the wait cleanly
+        val timeoutStart = System.currentTimeMillis()
+        hub.awaitVideoAckSlot(timeoutMs = 60L)
+        val timeoutElapsed = System.currentTimeMillis() - timeoutStart
+        assertTrue("Expected timeout wait >= 45ms, got $timeoutElapsed", timeoutElapsed >= 45L)
+        assertTrue("Expected timeout wait < 200ms, got $timeoutElapsed", timeoutElapsed < 200L)
+
+        hub.unregisterPacedClient()
+        val afterUnregStart = System.currentTimeMillis()
+        hub.awaitVideoAckSlot(timeoutMs = 150L)
+        assertTrue(System.currentTimeMillis() - afterUnregStart < 50L)
+    }
 }
